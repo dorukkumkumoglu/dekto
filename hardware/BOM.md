@@ -15,7 +15,7 @@ Doruk Kumkumoğlu 2026
 | Mechanical Keyboard Switch - tested with HMX, Gateron and Outemu | x3 |
 | [GCT SWS010-020R12SSA Slide Switch (On/Off)](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
-| [503450 3.7V 1000 mAh LiPo Battery](https://www.aliexpress.us/item/3256811577351918.html) | x1 |
+| [503450 3.7V 1000 mAh LiPo Battery](https://www.aliexpress.us/item/3256811577351918.html) - or [503450 with PH2.0 plug](https://www.aliexpress.us/item/3256812757402528.html) | x1 |
 | 26 AWG Cable (for the battery leads) | x1 |
 
 <br>
