@@ -8,14 +8,14 @@ Doruk Kumkumoğlu 2026
 | Item | Qty |
 |------|-----|
 | [Seeed Studio XIAO ESP32-S3](https://www.digikey.com/en/products/detail/seeed-technology-co-ltd/113991114/19285530) | x1 |
-| [Adafruit SHARP Memory Display Breakout – 2.7" 400x240 (LS027B7DH01)](https://www.digikey.com/en/products/detail/adafruit-industries-llc/4694/13157994) | x1 |
-| INMP441 I²S MEMS Microphone Module | x1 |
-| [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) — or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
-| Mechanical Keyboard Switch — tested with HMX, Gateron and Outemu | x3 |
-| [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
+| [Adafruit SHARP Memory Display Breakout - 2.7" 400x240 (LS027B7DH01)](https://www.digikey.com/en/products/detail/adafruit-industries-llc/4694/13157994) | x1 |
 | TP4056 LiPo Charger Module | x1 |
-| 3.7V LiPo Battery (capacity TBD) | x1 |
-| On/Off Switch (TBD) | x1 |
+| INMP441 I²S MEMS Microphone Module | x1 |
+| [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) - or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
+| Mechanical Keyboard Switch - tested with HMX, Gateron and Outemu | x3 |
+| [KLS Electronic KLS7-MSK-12C03 Slide Switch (On/Off)](https://www.ozdisan.com/p/surgulu-sivicler-495/kls-electronic-l-kls7-msk-12c03-518011?tab=productDetails) | x1 |
+| [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
+| 503450 3.7V 1000 mAh LiPo Battery | x1 |
 | 26 AWG Cable (for the battery leads) | x1 |
 
 <br>
@@ -35,7 +35,7 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| TBD | |
+| M2 Nut (black anodized used in the project) | x4 |
 
 <br>
 
