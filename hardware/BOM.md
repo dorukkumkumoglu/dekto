@@ -12,10 +12,10 @@ Doruk Kumkumoğlu 2026
 | [TP4056 LiPo Charger Module (USB-C)](https://www.aliexpress.us/item/3256806817849449.html) | x1 |
 | [INMP441 I²S MEMS Microphone Module](https://www.aliexpress.us/item/3256812252305772.html) | x1 |
 | [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) - or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
-| Mechanical Keyboard Switch - tested with HMX, Gateron and Outemu | x3 |
+| [HMX Sonja HC Linear Keyboard Switch](https://mechanicalkeyboards.com/products/hmx-sonja-hc-52g-linear-pcb-mount-switch) (used in the build) - also tested with Gateron and Outemu | x3 |
 | [GCT SWS010-020R12SSA Slide Switch (On/Off)](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
-| [503450 3.7V 1000 mAh LiPo Battery](https://www.aliexpress.us/item/3256811577351918.html) - or [503450 with PH2.0 plug](https://www.aliexpress.us/item/3256812757402528.html) | x1 |
+| [503450 3.7V 1000 mAh LiPo Battery with PH2.0 plug](https://www.aliexpress.us/item/3256812757402528.html) | x1 |
 | 26 AWG Cable (for the battery leads) | x1 |
 
 <br>
