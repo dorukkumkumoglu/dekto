@@ -13,7 +13,7 @@ Doruk Kumkumoğlu 2026
 | INMP441 I²S MEMS Microphone Module | x1 |
 | [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) - or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
 | Mechanical Keyboard Switch - tested with HMX, Gateron and Outemu | x3 |
-| [KLS Electronic KLS7-MSK-12C03 Slide Switch (On/Off)](https://www.ozdisan.com/p/surgulu-sivicler-495/kls-electronic-l-kls7-msk-12c03-518011?tab=productDetails) | x1 |
+| [KLS Electronic KLS7-MSK-12C03 Slide Switch (On/Off)](https://www.ozdisan.com/p/surgulu-sivicler-495/kls-electronic-l-kls7-msk-12c03-518011?tab=productDetails) - or [GCT SWS010-020R12SSA](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
 | 503450 3.7V 1000 mAh LiPo Battery | x1 |
 | 26 AWG Cable (for the battery leads) | x1 |
