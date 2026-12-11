@@ -1,0 +1,14 @@
+# OS
+.DS_Store
+
+# Local environments and secrets
+.venv/
+.env
+.env.*
+!.env.example
+secrets.h
+
+# Build output
+__pycache__/
+*.pyc
+build/
