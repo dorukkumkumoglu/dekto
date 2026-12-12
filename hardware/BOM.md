@@ -69,3 +69,4 @@ Doruk Kumkumoğlu 2026
 - Flux
 - Side Cutter
 - Tweezers
+- 1.5 mm Hex Driver
