@@ -1,15 +1,37 @@
-Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
-
+Dekto
 Copyright (c) 2026 Doruk Kumkumoglu
 
-You are free to:
-  - Share — copy and redistribute the material in any medium or format
-  - Adapt — remix, transform, and build upon the material for any purpose, even commercially
+Except where noted below, everything in this repository (firmware, hardware
+designs, 3D print files, documentation and images) is licensed under the
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+License (CC BY-NC-SA 4.0).
 
-Under the following terms:
-  - Attribution — You must give appropriate credit to the original author (Doruk Kumkumoglu),
-    provide a link to the license, and indicate if changes were made.
-  - ShareAlike — If you remix, transform, or build upon the material, you must distribute
-    your contributions under the same license as the original.
+  Summary:  https://creativecommons.org/licenses/by-nc-sa/4.0/
+  Full text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
 
-Full license text: https://creativecommons.org/licenses/by-sa/4.0/
+In short, you may copy, modify and build on this work as long as you:
+  - give credit to Dekto and link back to this repository,
+  - do not use it for commercial purposes, and
+  - share your changes under this same license.
+
+Commercial use (for example selling devices, kits, or products built on this
+work) is not permitted without a separate written license. To ask about one,
+contact the author through this repository.
+
+
+NOT COVERED BY THIS LICENSE
+
+1. The Dekto name, logo and mascot are trademarks of the author and are not
+   licensed under CC BY-NC-SA. See TRADEMARKS.md.
+
+2. Third-party components keep their own licenses:
+   - Lua 5.4 (src/lua in the firmware): MIT License, Copyright (C) 1994-2024
+     Lua.org, PUC-Rio. See the notice at the end of lua.h.
+   - Allo font: SIL Open Font License 1.1, Copyright 2026 Josh Puckett and
+     (c) 2016 The Inter Project Authors. See Allo-OFL.txt in the
+     firmware's fonts/ folder.
+   - IBM Plex Sans font: SIL Open Font License 1.1, Copyright (c) 2017
+     IBM Corp., with Reserved Font Name "Plex". See
+     IBMPlexSans-OFL.txt in the firmware's fonts/ folder.
+   - Arduino-ESP32 core and ESP-IDF (not included, used at build time):
+     LGPL-2.1 / Apache-2.0.
