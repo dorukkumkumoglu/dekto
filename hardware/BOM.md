@@ -31,11 +31,13 @@ Doruk Kumkumoğlu 2026
 
 <br>
 
-## Fasteners
+## Fasteners, Bearings and Magnets
 
 | Item | Qty |
 |------|-----|
 | M2 Nut (black anodized used in the project) | x4 |
+| MR85ZZ Bearing (5x8x2.5mm) | x2 |
+| Neodymium Magnet (10x5x2mm) - optional | x1 |
 
 <br>
 
