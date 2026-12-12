@@ -24,7 +24,7 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| Royalohm MF0W8FF1503A50 150 kΩ 0204 Resistor (battery sense divider, used in the build) - or [Vishay MBA02040C1503FRP00](https://www.digikey.com/en/products/result?keywords=MBA02040C1503FRP00) | x2 |
+| Royalohm MF0W8FF1503A50 150 kΩ 0204 Resistor (used in the build) - or [Vishay MBA02040C1503FRP00](https://www.digikey.com/en/products/result?keywords=MBA02040C1503FRP00) | x2 |
 
 <br>
 
