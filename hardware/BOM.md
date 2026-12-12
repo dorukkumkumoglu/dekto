@@ -35,7 +35,8 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| M2 Nut (black anodized used in the project) | x4 |
+| M2x16mm Socket Head Screw (black oxide used in the project) | x4 |
+| M2 Nut (black oxide used in the project) | x4 |
 | MR85ZZ Bearing (5x8x2.5mm) | x2 |
 | Neodymium Magnet (10x5x2mm) - optional | x1 |
 | 1.5 mm L-Shape Hex Driver (46x15mm or smaller) | x1 |
