@@ -24,10 +24,7 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| 1 MΩ Resistor (battery sense divider) | x2 |
-| 100 kΩ Resistor (display CS pull-down, charger CHRG line) | x2 |
-| 47 Ω Resistor (buzzer) | x2 |
-| 100 nF Ceramic Capacitor (switches, encoder, battery sense) | x6 |
+| Royalohm MF0W8FF1503A50 150 kΩ 0204 Resistor (battery sense divider, used in the build) - or [Vishay MBA02040C1503FRP00](https://www.digikey.com/en/products/result?keywords=MBA02040C1503FRP00) | x2 |
 
 <br>
 
@@ -35,11 +32,11 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| M2x16mm Socket Head Screw (black oxide used in the project) | x4 |
-| M2 Nut (black oxide used in the project) | x4 |
-| MR85ZZ Bearing (5x8x2.5mm) | x2 |
-| Neodymium Magnet (10x5x2mm) - optional | x1 |
-| 1.5 mm L-Shape Hex Driver (46x15mm or smaller) | x1 |
+| [M2x16mm Hex Socket Head Cap Screw](https://www.mcmaster.com/91290A047/) (ISO 4762, black oxide used in the project) | x4 |
+| [M2 Nut](https://www.mcmaster.com/90593A024/) (black oxide used in the project) | x4 |
+| [MR85ZZ Bearing (5x8x2.5mm)](https://www.mcmaster.com/7804K104/) | x2 |
+| [Neodymium Magnet (10x5x2mm)](https://www.aliexpress.us/item/3256810465296485.html) - optional | x1 |
+| [1.5 mm L-Shape Hex Driver (46x15mm or smaller)](https://www.mcmaster.com/7289A11/) - optional | x1 |
 
 <br>
 
@@ -60,6 +57,7 @@ Doruk Kumkumoğlu 2026
 | On/Off Switch | PLA | x1 |
 | Logo 1 | PLA | x1 |
 | Logo 2 | PLA | x1 |
+| Case | TPU | x1 |
 
 <br>
 
