@@ -16,7 +16,7 @@ Doruk Kumkumoğlu 2026
 | [GCT SWS010-020R12SSA Slide Switch (On/Off)](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
 | [503450 3.7V 1000 mAh LiPo Battery](https://www.aliexpress.us/item/3256812757402528.html) - you can get a 503450 without a plug, as it's not used | x1 |
-| 30 AWG Stranded Wire, 7/0.10 mm, 0.6-0.7 mm OD - [CNC Tech 300-30-10-GR-0250F Ribbon Cable, 0.635 mm pitch](https://www.digikey.com/en/products/detail/cnc-tech/300-30-10-GR-0250F/5864898) (used in the build, peeled into single wires) - or [3M 3754-10](https://www.digikey.com/en/products/detail/3m/3754-10/22532573) | x1 |
+| 30 AWG Wire, maximum jacket diameter 0.65 mm - [CNC Tech 300-30-10-GR-0250F Ribbon Cable, 0.635 mm pitch](https://www.digikey.com/en/products/detail/cnc-tech/300-30-10-GR-0250F/5864898) (used in the build, peeled into single wires) - or [Alpha Wire 2841/7 PTFE Hook-Up Wire](https://www.digikey.com/en/products/detail/alpha-wire/2841-7-BK005/3708233) | x1 |
 | 26 AWG Cable (for the battery leads) | x1 |
 
 <br>
@@ -33,7 +33,7 @@ Doruk Kumkumoğlu 2026
 
 | Item | Qty |
 |------|-----|
-| [M2x16mm Hex Socket Head Cap Screw](https://www.mcmaster.com/91290A047/) (ISO 4762, black oxide used in the project) | x4 |
+| [M2x16mm Hex Socket Head Cap Screw](https://www.mcmaster.com/91290A047/) (black oxide used in the project) | x4 |
 | [M2 Nut](https://www.mcmaster.com/90593A024/) (black oxide used in the project) | x4 |
 | [MR85ZZ Bearing (5x8x2.5mm)](https://www.mcmaster.com/7804K104/) | x2 |
 | [Neodymium Magnet (10x5x2mm)](https://www.aliexpress.us/item/3256810465296485.html) - optional | x1 |
