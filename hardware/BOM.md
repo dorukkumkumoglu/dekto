@@ -16,8 +16,8 @@ Doruk Kumkumoğlu 2026
 | [GCT SWS010-020R12SSA Slide Switch (On/Off)](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
 | [503450 3.7V 1000 mAh LiPo Battery](https://www.aliexpress.us/item/3256812757402528.html) - you can get a 503450 without a plug, as it's not used | x1 |
-| 30 AWG Wire, maximum jacket diameter 0.65 mm - [CNC Tech 300-30-10-GR-0250F Ribbon Cable, 0.635 mm pitch](https://www.digikey.com/en/products/detail/cnc-tech/300-30-10-GR-0250F/5864898) (used in the build, peeled into single wires) - or [Alpha Wire 2841/7 PTFE Hook-Up Wire](https://www.digikey.com/en/products/detail/alpha-wire/2841-7-BK005/3708233) | x1 |
-| 26 AWG Cable (for the battery leads) | x1 |
+| 30 AWG Wire, maximum jacket diameter 0.66 mm - [CNC Tech 300-30-10-GR-0250F Ribbon Cable, 0.635 mm pitch](https://www.digikey.com/en/products/detail/cnc-tech/300-30-10-GR-0250F/5864898) (used in the build, peeled into single wires) | x1 |
+| 26 AWG Cable (charging module to XIAO) | x1 |
 
 <br>
 
@@ -68,6 +68,7 @@ Doruk Kumkumoğlu 2026
 - Soldering Iron
 - Solder
 - Flux
+- Solder Pump
 - Side Cutter
 - Tweezers
 - 1.5 mm Hex Driver
