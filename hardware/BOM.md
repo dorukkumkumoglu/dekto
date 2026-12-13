@@ -8,10 +8,10 @@ Doruk Kumkumoğlu 2026
 | Item | Qty |
 |------|-----|
 | [Seeed Studio XIAO ESP32-S3](https://www.digikey.com/en/products/detail/seeed-technology-co-ltd/113991114/19285530) | x1 |
-| [Adafruit SHARP Memory Display Breakout - 2.7" 400x240 (LS027B7DH01)](https://www.digikey.com/en/products/detail/adafruit-industries-llc/4694/13157994) | x1 |
+| [Adafruit SHARP Memory Display Breakout - 2.7" 400x240 (LS027B7DH01)](https://www.digikey.com/en/products/detail/adafruit-industries-llc/4694/13157994) - or [Adafruit](https://www.adafruit.com/product/4694) | x1 |
 | [TP4056 LiPo Charger Module (USB-C)](https://www.aliexpress.us/item/3256806817849449.html) | x1 |
 | [INMP441 I²S MEMS Microphone Module](https://www.aliexpress.us/item/3256812252305772.html) | x1 |
-| [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) - or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
+| [Murata PKLCS1212E2400-R1 Piezo Buzzer](https://www.digikey.com/en/products/detail/murata-electronics/PKLCS1212E2400-R1/3721370) (used in the build) - or [PUI Audio SMTB-1240-S-R](https://www.digikey.com/en/products/detail/pui-audio-inc/SMTB-1240-S-R/13165906) | x1 |
 | [HMX Sonja HC Linear Keyboard Switch](https://mechanicalkeyboards.com/products/hmx-sonja-hc-52g-linear-pcb-mount-switch) (used in the build) - also tested with Gateron and Outemu | x3 |
 | [GCT SWS010-020R12SSA Slide Switch (On/Off)](https://www.digikey.com/en/products/detail/gct/SWS010-020R12SSA/29426304) | x1 |
 | [Alps Alpine EC05E1220401 Rotary Encoder](https://www.digikey.com/en/products/detail/alps-alpine/EC05E1220401/21721523) | x1 |
