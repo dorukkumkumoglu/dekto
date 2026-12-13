@@ -18,7 +18,7 @@
 // Build: Arduino IDE or arduino-cli, board "XIAO_ESP32S3" with OPI PSRAM
 // enabled (without it the firmware builds and boots but the Assistant cannot
 // run), ESP32 core 3.x.
-//   arduino-cli compile -b esp32:esp32:XIAO_ESP32S3:PSRAM=opi firmware/Dekto
+//   arduino-cli compile -b esp32:esp32:XIAO_ESP32S3:PSRAM=opi firmware/dekto
 
 #include "config.h"
 #include "display.h"
