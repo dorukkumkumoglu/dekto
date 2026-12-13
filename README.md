@@ -3,7 +3,7 @@
 ## Repository layout
 
 - `hardware/`: enclosure, CAD, print files, wiring and BOM
-- `software/`: firmware and host tools
+- `firmware/`: the device firmware (Arduino sketch for the XIAO ESP32-S3)
 - `assets/`: photos, renders and branding
 
 ## License

@@ -1,0 +1,47 @@
+// wallclock.h — what time it is, which this device has never known.
+//
+// Deep sleep reboots the chip, so millis() is uptime since the last wake and
+// nothing more. The RTC timer keeps counting through deep sleep though, and
+// ESP-IDF carries system time across it, so one NTP sync survives every
+// subsequent wake until the battery comes out.
+//
+// The power rule this module lives under: **it never turns the radio on.** It
+// syncs opportunistically, only when something else already had the radio up,
+// and only when the clock is stale. Bringing up WiFi to learn the time would
+// cost more than not knowing it.
+//
+// The UTC offset does not come from a timezone database. It arrives in the
+// weather response (`utc_offset_seconds`, from `timezone=auto`), so the clock
+// follows the configured location for free — no POSIX TZ string, no DST rules,
+// nothing to go stale in 2027.
+#pragma once
+#include "config.h"
+
+namespace Clock {
+
+void begin();
+void tick(uint32_t now);
+
+bool valid();                 // has it ever been set?
+void setUtcOffset(int32_t seconds);
+int32_t utcOffset();          // local minus UTC, seconds
+
+// "14:32" into a caller's buffer of at least 6 bytes. Writes "--:--" when the
+// clock has never been set, which is honest and tells you to go online.
+void hhmm(char* out, size_t cap);
+void dateStr(char* out, size_t cap);        // "Mon 7 Sep"
+uint16_t minuteOfDay();                     // 0..1439; 0xFFFF when unset
+int32_t  secondOfDay();                     // 0..86399; -1 when unset
+
+// For stamping things that are kept: UTC seconds now, 0 when the clock has
+// never been set. A stamp is shown later in the then-current UTC offset.
+uint32_t epoch();
+void stampStr(uint32_t epoch, char* out, size_t cap);   // "Tue 3 Nov 14:32"; "" for 0
+
+// Milliseconds on the RTC timer: counts from power-on, straight through deep
+// sleep, and is never moved by NTP. For durations that must outlast a sleep
+// (the timer), whether or not the time of day is known. Calibrated RC, so it
+// can drift by about as much as the time of day does asleep.
+uint64_t monoMs();
+
+}  // namespace Clock
