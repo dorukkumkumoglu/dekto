@@ -56,8 +56,14 @@ void suppress(bool v) {
 void setIdleTimeout(uint16_t s) { idleSec = s; }
 
 static uint8_t boosts = 0;
+static uint32_t boostMhz = BOOST_MHZ;
+void setBoostMhz(uint32_t mhz) {
+  if (mhz == boostMhz) return;
+  boostMhz = mhz;
+  if (boosts) setCpuFrequencyMhz(boostMhz);
+}
 void boost(bool v) {
-  if (v) { if (boosts++ == 0) setCpuFrequencyMhz(BOOST_MHZ); }
+  if (v) { if (boosts++ == 0) setCpuFrequencyMhz(boostMhz); }
   else if (boosts && --boosts == 0) setCpuFrequencyMhz(CPU_MHZ);
 }
 

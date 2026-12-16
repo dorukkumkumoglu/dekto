@@ -15,6 +15,10 @@
 #include "alarm.h"
 #include "timer.h"
 #include "remind.h"
+#include "settings.h"
+#include "display.h"
+#include "os.h"
+#include "apps.h"
 #include <Preferences.h>
 #include <atomic>
 #include <new>
@@ -92,9 +96,14 @@ RemindAdd workRemAdd[REMIND_OPS];
 uint8_t workRemAddCount=0;
 int16_t workRemDel[REMIND_OPS];
 uint8_t workRemDelCount=0;
+// set_volume: one per turn. The level is read only for VOL_SET; -1 is one
+// that was missing or not a whole number.
+enum : uint8_t { VOL_NONE, VOL_SET, VOL_UP, VOL_DOWN, VOL_MUTE, VOL_UNMUTE };
+uint8_t workVol=VOL_NONE;
+int8_t workVolLevel=-1;
 bool toolSeen() {
   return workNoteSeen || workCityCount || workLaunch>=0 || workAlarm!=NO_ALARM || workTimer!=NO_TIMER ||
-    workRemAddCount || workRemDelCount;
+    workRemAddCount || workRemDelCount || workVol!=VOL_NONE;
 }
 // "7:30" or "07:30" to 450; -1 for anything else.
 int16_t parseHhmm(const char* t) {
@@ -245,6 +254,134 @@ bool validKey(const char* key) {
   }
   return true;
 }
+// AI SOUND: the buzzer measured with the device's own mic, for tuning the
+// volume table and the sound packs. Each level plays a steady tone at each
+// frequency of a sixth-octave sweep; the mic hears it a few centimetres away.
+// Printed per tone, all in dB re the mic's full scale: the fundamental, the
+// 2nd and 3rd harmonics (Goertzel on a Hann window, peak-searched over +-1%
+// since LEDC rounds the frequency), the whole signal's RMS, and the peak, so
+// clipping shows. Blocking, about 45 s: the screen freezes and sound plays
+// whatever the settings, which are put back after.
+float goertzelDb(const float* x,size_t n,float hz) {
+  float best=-200;
+  for (int s=-2;s<=2;++s) {
+    float w=2*PI*hz*(1+0.005f*s)/SAMPLE_RATE, c=2*cosf(w), s1=0, s2=0;
+    for (size_t i=0;i<n;++i) { float s0=x[i]+c*s1-s2; s2=s1; s1=s0; }
+    float pw=s1*s1+s2*s2-c*s1*s2;
+    float amp=2*sqrtf(pw>0?pw:0)/(n*0.5f);                  // Hann's coherent gain is 0.5
+    float db=20*log10f(amp/8388608.0f+1e-12f);
+    if (db>best) best=db;
+  }
+  return best;
+}
+// One capture: n samples, DC removed, peak and RMS in dBFS, then windowed.
+bool capture(float* x,size_t n,float& rmsDb,float& peakDb) {
+  int32_t raw[256];
+  size_t have=0;
+  while (have<n) {
+    size_t got=0;
+    if (i2s_channel_read(mic,raw,sizeof(raw),&got,200)!=ESP_OK || !got) return false;
+    for (size_t i=0;i<got/sizeof(int32_t) && have<n;++i) x[have++]=(float)(raw[i]>>8);
+  }
+  double mean=0; for (size_t i=0;i<n;++i) mean+=x[i]; mean/=n;
+  double sq=0; float pk=0;
+  for (size_t i=0;i<n;++i) {
+    x[i]-=(float)mean; sq+=(double)x[i]*x[i];
+    if (fabsf(x[i])>pk) pk=fabsf(x[i]);
+    x[i]*=0.5f-0.5f*cosf(2*PI*i/(n-1));
+  }
+  rmsDb=20*log10f((float)sqrt(sq/n)/8388608.0f+1e-12f);
+  peakDb=20*log10f(pk/8388608.0f+1e-12f);
+  return true;
+}
+void flushMic(uint32_t ms) {
+  int32_t raw[256];
+  uint32_t until=millis()+ms;
+  while ((int32_t)(millis()-until)<0) { size_t got=0; i2s_channel_read(mic,raw,sizeof(raw),&got,20); }
+}
+// "AI SOUND EVEN <level>": every pack's three melodies, each note held and
+// measured twice, at the level's plain drive and evened out, so the spread
+// between a phrase's notes can be compared.
+void soundEven(const char* args) {
+  if (mic) { Serial.println("AI ERR mic busy; leave the Assistant screen"); return; }
+  unsigned lvl=0;
+  if (!args || sscanf(args,"%u",&lvl)!=1 || lvl<1 || lvl>VOL_MAX) { Serial.println("AI ERR level"); return; }
+  constexpr size_t N=4096;
+  float* x=static_cast<float*>(heap_caps_malloc(N*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  if (!x || !openMic()) { free(x); Serial.println("AI ERR mic"); return; }
+  Serial.printf("SND START even level=%u\n",lvl);
+  flushMic(400);
+  Buzzer::stop();
+  Buzzer::setEnabled(true);
+  Buzzer::setVolume((uint8_t)lvl);
+  float rms,pk;
+  for (uint8_t pack=0;pack<Buzzer::packCount();++pack)
+    for (uint8_t id=SFX_EAT;id<=SFX_GAMEOVER;++id) {
+      uint8_t n=Buzzer::debugPhrase(pack,id);
+      for (uint8_t i=0;i<n;++i)
+        for (int even=0;even<2;++even) {
+          Input::markActivity();
+          uint16_t hz=Buzzer::debugHold(i,even);
+          if (!hz) break;
+          flushMic(80);
+          bool ok=capture(x,N,rms,pk);
+          Buzzer::stop();
+          Buzzer::debugPhrase(pack,id);                // stop() ends the phrase; set it up again
+          if (!ok) { Serial.println("SND ERR read"); break; }
+          Serial.printf("SND EVEN pack=%s id=%u note=%u hz=%u even=%d trim=%.1f f1=%.1f\n",
+            Buzzer::packName(pack),(unsigned)id,(unsigned)i,(unsigned)hz,even,
+            even?Buzzer::debugTrim(i):0.0f,goertzelDb(x,N,hz));
+          delay(60);
+        }
+    }
+  stopMic();
+  free(x);
+  Buzzer::stop();
+  Buzzer::setVolume(cfg.volume);
+  Buzzer::setEnabled(cfg.sound);
+  Serial.println("SND DONE");
+}
+// With arguments, "AI SOUND <from> <to> <step> <level>": a linear sweep in Hz
+// at one level, for pinning the resonance and the response near it.
+void soundSweep(const char* args) {
+  if (mic) { Serial.println("AI ERR mic busy; leave the Assistant screen"); return; }
+  constexpr size_t N=4096;                                 // 171 ms at 24 kHz, 5.9 Hz bins
+  float* x=static_cast<float*>(heap_caps_malloc(N*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  if (!x || !openMic()) { free(x); Serial.println("AI ERR mic"); return; }
+  Serial.printf("SND START rate=%u n=%u levels=%u\n",(unsigned)SAMPLE_RATE,(unsigned)N,(unsigned)VOL_MAX);
+  flushMic(400);                                           // the mic's own start-up
+  float rms,pk;
+  if (capture(x,N,rms,pk)) Serial.printf("SND QUIET all=%.1f peak=%.1f\n",rms,pk);
+  Buzzer::stop();
+  Buzzer::setEnabled(true);
+  unsigned from=0,to=0,step=0,only=0;
+  bool linear=args && sscanf(args,"%u %u %u %u",&from,&to,&step,&only)==4 &&
+    from>=100 && to<=11000 && from<to && step>=1 && only>=1 && only<=VOL_MAX;
+  for (uint8_t lvl=linear?only:1;lvl<=(linear?only:VOL_MAX);++lvl) {
+    Buzzer::setVolume(lvl);
+    for (int k=0;k<=1000;++k) {                            // default: 200 Hz to 9.6 kHz, sixth octaves
+      float hz=linear?(float)(from+k*step):200*powf(2,k/6.0f);
+      if (hz>(linear?(float)to:9600.0f)) break;
+      Input::markActivity();
+      Buzzer::tone((uint16_t)lroundf(hz),5000,CAT_ALERT);
+      flushMic(80);                                        // the piezo settles, DMA catches up
+      bool ok=capture(x,N,rms,pk);
+      Buzzer::stop();
+      if (!ok) { Serial.println("SND ERR read"); break; }
+      float f1=goertzelDb(x,N,hz);
+      float h2=2*hz<SAMPLE_RATE/2?goertzelDb(x,N,2*hz):-200;
+      float h3=3*hz<SAMPLE_RATE/2?goertzelDb(x,N,3*hz):-200;
+      Serial.printf("SND lvl=%u hz=%u f1=%.1f h2=%.1f h3=%.1f all=%.1f peak=%.1f\n",
+        (unsigned)lvl,(unsigned)lroundf(hz),f1,h2,h3,rms,pk);
+      delay(60);
+    }
+  }
+  stopMic();
+  free(x);
+  Buzzer::setVolume(cfg.volume);
+  Buzzer::setEnabled(cfg.sound);
+  Serial.println("SND DONE");
+}
 // Bounded line protocol. Key is never echoed, printed, or returned by STATUS.
 void serialTick() {
   static char line[KEY_CAP+16];
@@ -294,6 +431,25 @@ void serialTick() {
         SB[lastTiming.standby&3],WARM[lastTiming.warm<4?lastTiming.warm:0],static_cast<unsigned long>(lastTiming.warmMs),
         static_cast<unsigned long>(lastTiming.warmFree),static_cast<unsigned long>(lastTiming.warmLargest));
     }
+    // Test hooks for the animations: open an app, press keys, read the
+    // panel's frame timing (Display::printStats).
+    else if (!strcmp(line,"AI FPS")) Display::printStats();
+    else if (!strncmp(line,"AI OPEN ",8)) {
+      const char* n = line+8;
+      const App* a = !strcmp(n,"CLOCK") ? &app_clock : !strcmp(n,"WEATHER") ? &app_weather :
+                     !strcmp(n,"SETTINGS") ? &app_settings : !strcmp(n,"NEWS") ? &app_news :
+                     !strcmp(n,"ABOUT") ? &app_system : nullptr;
+      if (!a) Serial.println("AI ERR app");
+      else { OS::home(); OS::open(a); Serial.println("AI OPENED"); }
+    }
+    else if (!strncmp(line,"AI EV ",6)) {
+      char name[12] = {0}; int v = 0;
+      sscanf(line+6, "%11s %d", name, &v);
+      uint8_t t = !strcmp(name,"ENC") ? EV_ENC : !strcmp(name,"SELECT") ? EV_SELECT :
+                  !strcmp(name,"BACK") ? EV_BACK : !strcmp(name,"HOME") ? EV_HOME : EV_NONE;
+      if (t == EV_NONE) Serial.println("AI ERR event");
+      else { Input::inject(t, (int8_t)v); Serial.println("AI EV OK"); }
+    }
     else if (!strcmp(line,"AI MEM")) {
       Serial.printf("AI MEM internal free=%u largest=%u min_ever=%u psram_free=%u\n",
         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
@@ -316,12 +472,21 @@ void serialTick() {
         digitalRead(PIN_ENC_A),digitalRead(PIN_ENC_B),
         Input::switchDown(0),Input::switchDown(1),Input::switchDown(2));
     }
+    else if (!strcmp(line,"AI KEYS WATCH")) {
+      // Every raw switch edge and wheel click as it happens, until AI KEYS OFF.
+      Input::setTrace([](const char* m) { Serial.print("AI KEYS "); Serial.println(m); });
+      Serial.println("AI KEYS WATCH ON");
+    }
+    else if (!strcmp(line,"AI KEYS OFF")) { Input::setTrace(nullptr); Serial.println("AI KEYS WATCH OFF"); }
     else if (!strcmp(line,"AI NET")) {
       // What the network module thinks, for "it says connect WiFi but it is".
       Serial.printf("AI NET %s radio=%s ssid=%s\n",Net::statusWord(),
         Net::radioUp()?"up":"down",Net::state()==Net::ONLINE?Net::ssid():"-");
     }
     else if (busy()) Serial.println("AI ERR busy; cancel and wait");
+    else if (!strcmp(line,"AI SOUND")) soundSweep(nullptr);
+    else if (!strncmp(line,"AI SOUND EVEN ",14)) soundEven(line+14);
+    else if (!strncmp(line,"AI SOUND ",9)) soundSweep(line+9);
     else if (!strcmp(line,"AI CLEAR")) Serial.println(clearKey()?"AI CLEARED":"AI ERR storage");
     else if (!strncmp(line,"AI SET ",7) && validKey(line+7)) {
       Serial.println(setKey(line+7)==SAVE_OK?"AI SAVED":"AI ERR storage");
@@ -445,6 +610,16 @@ bool streamEvent(const char* data,void* context) {
       Json args(cJSON_Parse(raw?raw:""));
       const cJSON* n=cJSON_GetObjectItemCaseSensitive(args.p,"number");
       workRemDel[workRemDelCount++]=cJSON_IsNumber(n)&&n->valuedouble>=1&&n->valuedouble<=99?(int16_t)n->valuedouble:0;
+    }
+    if (kind && name && !strcmp(kind,"function_call") && !strcmp(name,"set_volume") && workVol==VOL_NONE) {
+      const char* raw=stringAt(item,"arguments");
+      Json args(cJSON_Parse(raw?raw:""));
+      const char* action=stringAt(args.p,"action");
+      const cJSON* lv=cJSON_GetObjectItemCaseSensitive(args.p,"level");
+      workVol=!action?VOL_SET:!strcmp(action,"up")?VOL_UP:!strcmp(action,"down")?VOL_DOWN:
+        !strcmp(action,"mute")?VOL_MUTE:!strcmp(action,"unmute")?VOL_UNMUTE:VOL_SET;
+      workVolLevel=cJSON_IsNumber(lv)&&lv->valuedouble>=0&&lv->valuedouble<=VOL_MAX&&
+        lv->valuedouble==(int)lv->valuedouble?(int8_t)lv->valuedouble:-1;
     }
     if (kind && name && !strcmp(kind,"function_call") && !strcmp(name,"open_app") && workLaunch<0) {
       const char* raw=stringAt(item,"arguments");
@@ -1013,6 +1188,13 @@ bool addDeviceTools(cJSON* req) {
   p=addFunction(req,"remove_reminder","Remove a reminder, by its number in the list of reminders you "
     "were given. One call per reminder.");
   if (!p || !addField(p,"number","number","The reminder's number in that list, from 1.")) return false;
+  static const char* const VOL_ACTIONS[]={"set","up","down","mute","unmute"};
+  p=addFunction(req,"set_volume","Change the device's sound volume, or mute or unmute it. Only when "
+    "the user asks for it louder, quieter, at a level, muted or unmuted.");
+  if (!p || !(f=addField(p,"action","string","set: to a level; up or down: one level louder or "
+        "quieter; mute: all sound off; unmute: sound back on.")) || !addEnum(f,VOL_ACTIONS,5) ||
+      !addField(p,"level","number","For set: 1 Faint, 2 Quiet, 3 Medium, 4 Loud "
+        "(\"half\" is 3, \"max\" is 4). 0 for the other actions.")) return false;
   p=addFunction(req,"open_app","Open an app or screen on the device, or a Settings row. "
     "Only when the user asks to open, show, launch or go to one.");
   const char* ids[Launch::COUNT];
@@ -1073,7 +1255,7 @@ bool ask(Client& client,char* body,bool condense) {
     // The time and the alarm, so "wake me in 8 hours" and "is my alarm on"
     // have something to work from. Read on the worker: plain values the loop
     // task changes only between turns.
-    char now[256],t[8],d[16],hm[8],iso[20],tm[64];
+    char now[320],t[8],d[16],hm[8],iso[20],tm[64],snd[48];
     Alarm::timeStr(Alarm::minute(),t,sizeof(t));
     // The timer, so "how long is left" has an answer.
     uint32_t left=(Timer::leftMs()+999)/1000;
@@ -1082,7 +1264,10 @@ bool ask(Client& client,char* body,bool condense) {
       case Timer::PAUSED:  snprintf(tm,sizeof(tm),"paused, %u min %u s left",(unsigned)(left/60),(unsigned)(left%60)); break;
       default:             snprintf(tm,sizeof(tm),"not running"); break;
     }
-    if (Clock::valid()) {
+    // The sound, so "a bit louder" and "is it muted" start from the truth.
+    snprintf(snd,sizeof(snd)," Sound: %s, volume %u of %u (%s).",cfg.sound?"on":"muted",
+      (unsigned)cfg.volume,(unsigned)VOL_MAX,Buzzer::volumeName(cfg.volume));
+    if (Clock::localValid()) {
       Clock::dateStr(d,sizeof(d)); Clock::hhmm(hm,sizeof(hm));
       Remind::isoStr(Clock::epoch(),Clock::utcOffset(),iso,sizeof(iso));
       snprintf(now,sizeof(now),"Local time now: %s %s (%s). The alarm: %s, %s. The timer: %s.",
@@ -1091,6 +1276,7 @@ bool ask(Client& client,char* body,bool condense) {
       snprintf(now,sizeof(now),"The device's clock is not set, so reminders cannot be set. The alarm: %s, "
         "%s. The timer: %s.",t,Alarm::on()?"on":"off",tm);
     }
+    strlcat(now,snd,sizeof(now));
     if (!addMessage(input,"developer",now)) return false;
     // The reminders, numbered, so "what are my reminders" and "remove the
     // second one" work. Changed only on the loop task; a reminder ringing
@@ -1100,7 +1286,8 @@ bool ask(Client& client,char* body,bool condense) {
     size_t rn=strlcpy(rems,Remind::count()?"Reminders, soonest first:":"Reminders: none.",sizeof(rems));
     for (uint8_t i=0;i<Remind::count() && rn<sizeof(rems);++i) {
       char when[20];
-      Remind::isoStr(Remind::at(i),Clock::utcOffset(),when,sizeof(when));
+      if (Clock::localValid()) Remind::isoStr(Remind::at(i),Clock::utcOffset(),when,sizeof(when));
+      else strlcpy(when,"time unknown",sizeof(when));
       rn+=snprintf(rems+rn,sizeof(rems)-rn," %u. %s %.*s.",(unsigned)(i+1),when,(int)Remind::TEXT_MAX,Remind::text(i));
     }
     if (!addMessage(input,"developer",rems)) return false;
@@ -1123,7 +1310,7 @@ bool ask(Client& client,char* body,bool condense) {
 void workerRun() {
   workOK=false; workQuestion[0]=workAnswer[0]=workFinal[0]=workNote[0]=0; workNoteSeen=false;
   workCityCount=0; workLaunch=-1; workLaunchCity[0]=0; workAlarm=NO_ALARM;
-  workTimer=NO_TIMER; workRemAddCount=workRemDelCount=0;
+  workTimer=NO_TIMER; workRemAddCount=workRemDelCount=0; workVol=VOL_NONE; workVolLevel=-1;
   workFail("Could not process response (format or memory).");
   // Started when recording starts, not when the button comes up: the TLS
   // handshake and session setup then happen while the user is still talking,
@@ -1241,6 +1428,41 @@ void saveNote() {
   }
   appendLine(line);
 }
+// set_volume, the way the Sound settings screen does it: the live level, the
+// saved settings, and a tone at the new level so you hear what you got. Off
+// is the master switch (mute), so unmuting comes back to the level you had.
+void applyVolume(char* line,size_t cap) {
+  uint8_t v=cfg.volume;
+  bool on=cfg.sound,ok=true;
+  switch (workVol) {
+    case VOL_MUTE:   on=false; break;
+    case VOL_UNMUTE: on=true; if (!v) v=VOL_MAX/2; break;
+    case VOL_UP:
+      if (!on || !v) { on=true; if (!v) v=1; }
+      else if (v<VOL_MAX) ++v;
+      else { snprintf(line,cap,"The volume is already at its loudest, %s.",Buzzer::volumeName(v)); ok=false; }
+      break;
+    case VOL_DOWN:
+      if (v>1) --v;
+      else { snprintf(line,cap,"The volume is already at its quietest. Say mute to turn sound off."); ok=false; }
+      break;
+    default:
+      if (workVolLevel<0) { snprintf(line,cap,"Could not set the volume. Say a level from 1 to 4."); ok=false; }
+      else if (!workVolLevel) on=false;
+      else { v=(uint8_t)workVolLevel; on=true; }
+      break;
+  }
+  if (!ok) { Buzzer::sfx(SFX_DENY,CAT_ALERT); appendLine(line); return; }
+  bool changed=v!=cfg.volume || on!=cfg.sound;
+  cfg.volume=v; cfg.sound=on;
+  Buzzer::setVolume(v);
+  Buzzer::setEnabled(on);
+  if (changed) settingsMarkDirty();
+  if (!on) snprintf(line,cap,"Sound off.");
+  else snprintf(line,cap,"Volume %s, %u of %u.",Buzzer::volumeName(v),(unsigned)v,(unsigned)VOL_MAX);
+  Buzzer::sfx(SFX_SELECT,CAT_ALERT);       // at the new level; silent when muted
+  appendLine(line);
+}
 // The other tools' results, each a line of its own under the answer.
 void applyTools() {
   char line[96];
@@ -1271,7 +1493,7 @@ void applyTools() {
       Alarm::set((uint16_t)workAlarm);
       Alarm::timeStr((uint16_t)workAlarm,t,sizeof(t));
       Alarm::status(when,sizeof(when));
-      if (Clock::valid()) snprintf(line,sizeof(line),"Alarm set for %s. %s.",t,when);
+      if (Clock::localValid()) snprintf(line,sizeof(line),"Alarm set for %s. %s.",t,when);
       else snprintf(line,sizeof(line),"Alarm set for %s. The clock is not set yet: connect WiFi once.",t);
       Buzzer::sfx(SFX_SELECT,CAT_ALERT);
     }
@@ -1293,7 +1515,7 @@ void applyTools() {
       else if (m)   snprintf(len,sizeof(len),"%u min",(unsigned)m);
       else          snprintf(len,sizeof(len),"%u s",(unsigned)sec);
       Timer::start((uint32_t)workTimer);
-      if (Clock::valid()) {
+      if (Clock::localValid()) {
         Remind::timeStr(Clock::epoch()+(uint32_t)workTimer,Clock::utcOffset(),end,sizeof(end));
         snprintf(line,sizeof(line),"Timer set for %s. Rings at %s.",len,end);
       } else {
@@ -1303,6 +1525,7 @@ void applyTools() {
     }
     appendLine(line);
   }
+  if (workVol!=VOL_NONE) applyVolume(line,sizeof(line));
   // Removals first, by the numbers in the list the model was shown, highest
   // first so the lower numbers still mean what they did.
   for (uint8_t i=0;i<workRemDelCount;++i)
@@ -1312,12 +1535,13 @@ void applyTools() {
     int16_t n=workRemDel[i];
     if (i && n==workRemDel[i-1]) continue;
     char hm[8]="",day[16]="";
-    if (n>=1 && n<=Remind::count()) {
+    if (Clock::localValid() && n>=1 && n<=Remind::count()) {
       Remind::timeStr(Remind::at((uint8_t)(n-1)),Clock::utcOffset(),hm,sizeof(hm));
       Remind::dayStr(Remind::at((uint8_t)(n-1)),Clock::epoch(),Clock::utcOffset(),day,sizeof(day));
     }
     Remind::Result r=n>=1?Remind::remove((uint8_t)(n-1)):Remind::MISSING;
-    if (r==Remind::OK) snprintf(line,sizeof(line),"Removed the reminder for %s %s.",day,hm);
+    if (r==Remind::OK && !*hm) snprintf(line,sizeof(line),"Removed the reminder.");
+    else if (r==Remind::OK) snprintf(line,sizeof(line),"Removed the reminder for %s %s.",day,hm);
     else if (r==Remind::MISSING) snprintf(line,sizeof(line),"There is no reminder %d.",(int)n);
     else snprintf(line,sizeof(line),"Could not remove it. %s",Remind::why(r));
     Buzzer::sfx(r==Remind::OK?SFX_SELECT:SFX_DENY,CAT_ALERT);
@@ -1507,12 +1731,14 @@ void dismiss() {
 }
 uint32_t revision() { return textRevision; }
 void newConversation() {
+  pendingLaunch=-1;
   if (busy()) return;
   if (history) memset(history,0,sizeof(Turn)*HISTORY_TURNS);
   historyCount=0;
   lastQuestion[0]=lastAnswer[0]=lastError[0]=0; ++textRevision; current=IDLE;
 }
 bool startRecording(Mode m) {
+  pendingLaunch=-1;
   if (busy()) return false;
   turnMode=m;
   lastQuestion[0]=lastAnswer[0]=lastNote[0]=0; ++textRevision;
@@ -1567,6 +1793,7 @@ void finishRecording() {
   audioDone.store(true,std::memory_order_release);
 }
 void cancel() {
+  pendingLaunch=-1;
   // The worker is streaming out of `wav` during recording, so the buffer is
   // freed by the completion path, never here.
   if (current==RECORDING) { stopMic(); audioDone.store(true,std::memory_order_release); }

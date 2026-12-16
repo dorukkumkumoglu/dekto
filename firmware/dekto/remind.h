@@ -47,13 +47,13 @@ void isoStr(uint32_t at, int32_t utcOffset, char* out, size_t cap);
 
 // Loop task. due(): the soonest has come. started() takes it out of the list
 // into the ringing slot, which the ring screen reads; then one of stop()
-// (done) or snooze() (back in the list, SNOOZE_S on).
+// (done) or snooze() (back in the list, SNOOZE_S on). False keeps it active.
 bool        due();
 void        started();
 const char* ringText();
 uint32_t    ringAt();           // when it was set for, before any snooze
-void        snooze(bool byHand = true);
-void        stop();
+bool        snooze(bool byHand = true);
+bool        stop();
 
 // Seconds to the soonest, -1 when there is none or no clock. For the wake.
 int32_t secondsLeft();

@@ -10,10 +10,8 @@
 // and only when the clock is stale. Bringing up WiFi to learn the time would
 // cost more than not knowing it.
 //
-// The UTC offset does not come from a timezone database. It arrives in the
-// weather response (`utc_offset_seconds`, from `timezone=auto`), so the clock
-// follows the configured location for free — no POSIX TZ string, no DST rules,
-// nothing to go stale in 2027.
+// Keep the last offset for the home coordinates in NVS. A home forecast
+// refreshes it. UTC can be usable for TLS before local time is available.
 #pragma once
 #include "config.h"
 
@@ -22,7 +20,9 @@ namespace Clock {
 void begin();
 void tick(uint32_t now);
 
-bool valid();                 // has it ever been set?
+bool valid();                 // UTC is synchronized
+bool localValid();            // UTC and a known home offset
+void setHome(float lat, float lon);
 void setUtcOffset(int32_t seconds);
 int32_t utcOffset();          // local minus UTC, seconds
 

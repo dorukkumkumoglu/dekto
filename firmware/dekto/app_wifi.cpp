@@ -13,23 +13,22 @@ namespace {
 
 enum : uint8_t { R_CHOOSE, R_POWER, R_AUTO, R_DISCONNECT, NROWS };
 
-// One line above the rows: the network's name, and at the right, before the
-// signal bars, its address at 1x (a "DHCP worked" confirmation, not something
-// read at arm's length). That leaves room for four rows above the key labels,
-// ending where a five-row list does.
+// One line above the rows: the network's name, and at the right its signal
+// bars, or "Joining..." at 1x while a join is in flight. The address lives in
+// About: being connected already means it has one. That leaves room for four
+// rows above the key labels, ending where a five-row list does.
 constexpr int16_t INFO_Y  = CONTENT_Y + 6;     // the network name at 2x
-constexpr int16_t ADDR_Y  = INFO_Y + 4;        // the address, centred on the name's caps
+constexpr int16_t NOTE_Y  = INFO_Y + 4;        // "Joining...", centred on the name's caps
 constexpr int16_t ROWS_Y  = CONTENT_Y + 5 * ui::ROW_H - 4 * ui::ROW_H;   // 71
 constexpr int16_t RULE_Y  = ROWS_Y - 4;
 
 ui::List list;
 uint32_t slowAt = 0;          // the status check's own 1 s beat
 char    shownSsid[Net::SSID_CAP] = "";
-char    shownIp[16] = "";
 char    shownWord[12] = "";
 
 
-// The name runs from the margin to just short of the address; longer names
+// The name runs from the margin to just short of the bars; longer names
 // step down in size rather than lose their ends (ui::fitName).
 constexpr int16_t BARS_X = SCREEN_W - PAD_X - 22;
 
@@ -50,19 +49,18 @@ void drawInfo() {
                    : (Net::state() == Net::CONNECTING) ? Net::ssid()
                    : (Net::state() == Net::SCANNING)   ? "Looking for networks"
                                                        : "Not connected";
-  const char* addr = on ? Net::ip() : (busy ? "Joining..." : "");
-  int16_t addrX = BARS_X - 8 - gfx::textW(addr, 1);
-  ui::fitName(PAD_X, INFO_Y, addrX - 10 - PAD_X, name, gfx::BLACK);
+  const char* note = busy ? "Joining..." : "";
+  int16_t noteX = BARS_X - 8 - gfx::textW(note, 1);
+  ui::fitName(PAD_X, INFO_Y, noteX - 10 - PAD_X, name, gfx::BLACK);
   if (on) ui::signal(BARS_X, INFO_Y, Net::bars());
-  gfx::text(addrX, ADDR_Y, addr, 1, gfx::BLACK);
+  gfx::text(noteX, NOTE_Y, note, 1, gfx::BLACK);
 
   strlcpy(shownSsid, on ? Net::ssid() : "", sizeof(shownSsid));
-  strlcpy(shownIp, on ? Net::ip() : "", sizeof(shownIp));
 }
 
 void drawRow(uint8_t i, int16_t y) {
   switch (i) {
-    case R_CHOOSE: ui::row(y, "Choose a network...", "", false, false); break;
+    case R_CHOOSE: ui::rowMore(y, "Choose a network", "", false); break;
     // The saved switch, not whether the radio happens to be up: it goes down
     // between uses to save power while WiFi stays on.
     case R_POWER:  ui::rowCheck(y, "WiFi", Net::enabled(), false); break;
@@ -148,8 +146,7 @@ void tick(uint32_t now) {
     drawInfo();      // the name line reads the state now, not just the SSID
   }
   bool on = (Net::state() == Net::ONLINE);
-  if (strcmp(on ? Net::ssid() : "", shownSsid) || strcmp(on ? Net::ip() : "", shownIp))
-    drawInfo();
+  if (strcmp(on ? Net::ssid() : "", shownSsid)) drawInfo();
 }
 
 }  // namespace

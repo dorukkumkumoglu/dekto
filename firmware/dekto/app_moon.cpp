@@ -130,7 +130,9 @@ void sound(uint32_t now) {
   sounding = true;
 }
 
+bool suspended = false;
 void enter() {
+  suspended = false;
   quitting = false;
   pendingSteps = 0;
   crankTarget = crankShown = 0;
@@ -159,10 +161,29 @@ void enter() {
   nextFrame = millis();
 }
 
-void leave() {
-  stopGame();
+void suspendGame() {
+  suspended = true;
+  Buzzer::stop();
+  sounding = false;
+  toneHz = 0;
   Display::setSpiHz(0);
   Power::boost(false);
+}
+
+void resumeGame() {
+  suspended = false;
+  Power::boost(true);
+  Display::setSpiHz(GAME_SPI_HZ);
+  pendingSteps = 0;
+  wheelRate = 0;
+  nextFrame = lastFrameAt = millis();
+  if (!pdrt::error() && !pdrt::menuOpen()) pdrt::openMenu();
+  present();
+}
+
+void leave() {
+  stopGame();
+  if (!suspended) suspendGame();
 }
 
 bool event(const Event& e) {
@@ -241,4 +262,4 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_moon = { "The Moon", iconMoon, enter, leave, event, tick, 4 };
+const App app_moon = { "The Moon", iconMoon, enter, leave, event, tick, 4, suspendGame, resumeGame };

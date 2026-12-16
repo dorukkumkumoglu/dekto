@@ -37,6 +37,9 @@ void invertRect(int16_t x, int16_t y, int16_t w, int16_t h);
 // Shadow ink at 25, 50, 75 or 100 percent: adds black dots, never removes any,
 // so it darkens whatever is under it. Screen-aligned like gray50/gray25.
 void darken(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t percent);
+// One whole row from a packed bitmap (SCREEN_W / 8 bytes, laid out like
+// Display::fb: bit x & 7 of byte x >> 3, set = white). The bar's shadow.
+void rowBits(int16_t y, const uint8_t* bits);
 
 // The UI typeface: 0 Allo (round), 1 the Plex-derived sans. Every size exists
 // in both, but widths differ, so repaint whatever is on screen after a change.

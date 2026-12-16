@@ -11,7 +11,7 @@ struct Note { uint16_t hz; uint16_t ms; };   // hz == 0 is a rest
 // setting made for the interface would fail at the one thing it is for.
 enum : uint8_t { CAT_UI = 1, CAT_APP = 2, CAT_ALERT = 4, CAT_ALARM = 8 };
 
-constexpr uint8_t VOL_MAX = 6;        // levels are 0..VOL_MAX
+constexpr uint8_t VOL_MAX = 4;        // levels are 0..VOL_MAX
 
 // The OS's own voice, named rather than passed as a table. A caller asks for
 // the meaning and the active pack decides what that sounds like — which is the
@@ -69,5 +69,12 @@ void play(const Note* seq, uint8_t n, uint8_t cat = CAT_APP, int8_t oct = 0);
 void stop();
 void tick(uint32_t now);
 bool busy();
+
+// For measuring the evening-out with the mic (AI SOUND EVEN): a pack's
+// phrase, prepared as play() would, then sounded one note at a time and held
+// until stop(). `even` false holds it at the level's plain drive instead.
+uint8_t debugPhrase(uint8_t pack, uint8_t id);     // its length, 0 for none
+uint16_t debugHold(uint8_t i, bool even);          // the note's Hz, 0 for a rest
+float debugTrim(uint8_t i);                         // the trim it gets, dB
 
 }  // namespace Buzzer

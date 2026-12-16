@@ -297,7 +297,8 @@ int doThumb(uint8_t* jpg) {
 void worker(void*) {
   uint8_t* jpg = (uint8_t*)psram(JPEG_CAP);
   uint8_t netFails = 0;
-  while (jpg && !stopping()) {
+  if (!jpg) imgTrouble.store(true);
+  while (!stopping()) {
     if (wantFeed.load() && feedResult.load(std::memory_order_acquire) == 0) { doFeed(); continue; }
     if (wantFeed.load()) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }   // the last one is not published yet
     if (imgTrouble.load()) break;
@@ -332,7 +333,13 @@ void kick() {
   if (!wantFeed.load() && !imagesWanted()) return;
   running.store(true);
   // TLS wants its stack in internal RAM; freed when the worker ends.
-  if (xTaskCreate(worker, "news", 12288, nullptr, 1, nullptr) != pdPASS) running.store(false);
+  if (xTaskCreate(worker, "news", 12288, nullptr, 1, nullptr) != pdPASS) {
+    running.store(false);
+    imgRetryAt = millis() + IMG_RETRY_MS;
+    if (wantFeed.exchange(false)) {
+      feedBusy = false; lastFailed = true; ++rev;
+    }
+  }
 }
 
 bool ensureBuffers() {
@@ -379,6 +386,8 @@ void poll() {
 }
 
 uint32_t revision() { return rev; }
+uint32_t generation() { return listGen; }
+const char* link(uint8_t i) { return i < count() ? lists[active][i].it.link : ""; }
 
 bool refresh() {
   if (feedBusy) return true;

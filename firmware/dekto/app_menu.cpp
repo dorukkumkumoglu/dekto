@@ -32,7 +32,7 @@ constexpr int16_t PLATE_Y = 176, PLATE_H = 34;   // over the desk's front edge
 // not shove a thing that is always there. The time has the left corner.
 constexpr int16_t CHROME_Y = ui::BAR_TEXT_Y;            // the 14 px pips, centred in the bar
 constexpr int16_t BATT_X   = SCREEN_W - PAD_X - 33;
-constexpr int16_t WIFI_X   = BATT_X - 30;
+constexpr int16_t WIFI_X   = BATT_X - ui::WIFI_W - 6;
 constexpr int16_t CLOCK_W  = WIFI_X - 64 - PAD_X;       // room cleared for the time
 
 uint8_t phase    = 0;         // drives the pip's fill-and-drain while it works
@@ -114,14 +114,15 @@ void stopScroll() {
 }
 
 // Full speed while the desk moves. Every frame of a scroll redraws the whole
-// desk, and at 80 MHz drawing it took about as long as shipping it; the clock
-// drops back the moment it settles, so the extra current is spent only on
-// motion. Released on leaving too, whatever opened the next screen.
+// desk, and at 80 MHz drawing it took about as long as shipping it; the
+// animations' fast mode (the CPU, and since 2026-12-15 the panel and the
+// tick too) drops back the moment it settles, so the extra current is spent
+// only on motion. Released on leaving too, whatever opened the next screen.
 bool boosting = false;
 void boostWhileMoving(bool on) {
   if (on == boosting) return;
   boosting = on;
-  Power::boost(on);
+  Display::animate(on);
 }
 
 uint32_t chromeAt = 0;
@@ -138,8 +139,20 @@ constexpr uint32_t HINT_MS = 2500;
 constexpr const char* SLEEP_HINT = "Hold to sleep";
 bool hintOn = false;
 uint32_t hintAt = 0;
+// Only the centre object moves. The clock is still between its short rings.
+uint16_t objectMinute = 0xFFFF;
+bool needsFrame(uint32_t elapsed, uint32_t previous) {
+  const App* app = kApps[sel];
+  if (app == &app_clock)
+    return elapsed % 4000 > 3300 || previous % 4000 > 3300 ||
+           Clock::minuteOfDay() != objectMinute;
+  if (app == &app_assistant) return elapsed >= 1200;
+  return app == &app_moon || app == &app_weather || app == &app_metronome;
+}
+
 void drawDesktop() {
   if (deskOffset == 0 && !moving(millis()) && Desk::animated) {
+    objectMinute = Clock::minuteOfDay();
     Desk::settle(sel);
     settled = true;
     settledAt = animAt = millis();
@@ -148,7 +161,7 @@ void drawDesktop() {
     settled = false;
   }
   drawName();
-  ui::keyTags("Open", nullptr, hintOn ? SLEEP_HINT : nullptr);
+  ui::keyTags("Open", nullptr, hintOn ? SLEEP_HINT : nullptr, "Hold 1: Talk");
 }
 
 uint8_t pipKey() {
@@ -285,8 +298,10 @@ void tick(uint32_t now) {
     if (next != deskOffset) { deskOffset = next; drawDesktop(); }
     else if (titleDirty) drawDesktop();                     // the plate changes width
     else if (!settled && Desk::animated && deskOffset == 0 && !moving(now)) drawDesktop();   // bounce done
-    else if (settled && now - animAt >= ANIM_MS) {
+    else if (settled && now - animAt >= ANIM_MS &&
+             needsFrame(now - settledAt, animAt - settledAt)) {
       animAt = now;
+      if (kApps[sel] == &app_clock) objectMinute = Clock::minuteOfDay();
       Desk::animate(sel, now - settledAt);
       drawName();                       // the plate overlaps the animated column
     }

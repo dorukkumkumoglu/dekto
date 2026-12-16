@@ -7,35 +7,81 @@
 namespace ui {
 
 // A plain white bar with the title centred, closed by a 2 px rule and a
-// dithered shadow fading under it: two rows of 50%, two of 25%. Content
-// starts under the shadow, at CONTENT_Y.
+// dithered shadow fading under it. Content starts under the shadow, at
+// CONTENT_Y.
+//
+// The shadow, from the rule down: one solid row, two rows of the 50%
+// checkerboard, one white row - a 4x4 ordered dither of a 75/50/25/6% fade,
+// as picked from the tests on 2026-12-15. Until then it was two rows of the
+// checkerboard and two of the 25% dots, which read as a repeating pattern;
+// a blue-noise strip was tried and replaced the same day.
+//
+// Over a highlighted row the shadow is solid: a shadow on black is black.
+// Left light, it read as a separate pale strip between the rule and the
+// highlight. List::paintSpan switches it as the band comes and goes.
+static bool shadowDark = false;
+
+static_assert(BAR_SHADOW == 4, "the shadow has four rows");
+static const uint8_t SHADOW_ROW[BAR_SHADOW] = { 0x00, 0x55, 0xAA, 0xFF };   // set = white
+void barShadow(bool dark) {
+  shadowDark = dark;
+  int16_t c0, c1;                 // the shadow is outside any list's clip
+  gfx::getClip(c0, c1);
+  gfx::noClip();
+  for (int16_t r = 0; r < BAR_SHADOW; r++) {
+    if (dark) gfx::fillRect(0, TOPBAR_H + r, SCREEN_W, 1, gfx::BLACK);
+    else {
+      uint8_t bits[SCREEN_W / 8];
+      memset(bits, SHADOW_ROW[r], sizeof(bits));
+      gfx::rowBits(TOPBAR_H + r, bits);
+    }
+  }
+  gfx::clipRows(c0, c1);
+}
 
 void barRule() {
   gfx::fillRect(0, BAR_RULE_Y, SCREEN_W, 2, gfx::BLACK);
-  gfx::fillRect(0, TOPBAR_H, SCREEN_W, BAR_SHADOW, gfx::WHITE);
-  gfx::gray50(0, TOPBAR_H, SCREEN_W, BAR_SHADOW / 2);
-  gfx::gray25(0, TOPBAR_H + BAR_SHADOW / 2, SCREEN_W, BAR_SHADOW / 2);
+  barShadow(false);
 }
 
 // The width of the right-hand word as last drawn: a shorter one must clear it
 // all ("13m" over "Updating" used to leave "Upda" showing).
 static int16_t rightShownW = 0;
 
+static bool bare = false;
+void bareChrome(bool on) { bare = on; }
+
 void topBar(const char* title, const char* right) {
-  gfx::fillRect(0, 0, SCREEN_W, BAR_RULE_Y, gfx::WHITE);
+  if (!bare) gfx::fillRect(0, 0, SCREEN_W, BAR_RULE_Y, gfx::WHITE);
   rightShownW = 0;
   // The menu size: caps 16 px, 5 px of white above and below them.
+  // Reserve the status word first. Keep short titles centred and slide
+  // long ones to the left before resorting to an ellipsis.
+  int16_t limit = SCREEN_W - PAD_X - (right ? gfx::textBW(right, 2) + 10 : 0);
   int16_t tw = gfx::textFW(title, MENU_S, true);
-  gfx::textF((SCREEN_W - tw) / 2, BAR_TEXT_Y - 1, title, MENU_S, true, gfx::BLACK);
+  char clipped[80];
+  if (tw > limit - PAD_X) {
+    strlcpy(clipped, title, sizeof(clipped) - 3);
+    size_t n = strlen(clipped);
+    do {
+      if (n) --n;
+      strcpy(clipped + n, "...");
+      tw = gfx::textFW(clipped, MENU_S, true);
+    } while (n && tw > limit - PAD_X);
+    title = clipped;
+  }
+  int16_t x = (SCREEN_W - tw) / 2;
+  if (x + tw > limit) x = limit - tw;
+  gfx::textF(x, BAR_TEXT_Y - 1, title, MENU_S, true, gfx::BLACK);
   if (right) topBarRight(right);
-  barRule();
+  if (!bare) barRule();
 }
 
 void topBarRight(const char* right) {
   int16_t w = gfx::textBW(right, 2);
   int16_t clear = w > rightShownW ? w : rightShownW;
   rightShownW = w;
-  gfx::fillRect(SCREEN_W - clear - PAD_X - 4, 0, clear + PAD_X + 4, BAR_RULE_Y, gfx::WHITE);
+  if (!bare) gfx::fillRect(SCREEN_W - clear - PAD_X - 4, 0, clear + PAD_X + 4, BAR_RULE_Y, gfx::WHITE);
   gfx::textB(SCREEN_W - w - PAD_X, BAR_TEXT_Y, right, 2, gfx::BLACK);
 }
 
@@ -104,17 +150,12 @@ void padlock(int16_t x, int16_t y) {
 // WiFi should not carry a permanent reminder that it could.
 //
 //   down      nothing
-//   up, idle  four dithered bars
+//   up, idle  a cross and two bars
 //   working   bars filling and draining, one step per call
 //   joined    filled to strength, the rest outlined
 //
-// The idle bars are dithered rather than left as empty outlines because the
-// shortest bar is four pixels of outline round two of white — an empty set
-// reads as one filled bar, and "radio on, no network" would look like
-// "connected, weak". 50% fill is the same "present but inactive" the battery
-// pip already uses for the charge it has not taken on yet.
 void wifi(int16_t x, int16_t y, uint8_t phase) {
-  gfx::fillRect(x, y - 1, 24, 16, gfx::WHITE);
+  gfx::fillRect(x, y - 1, WIFI_W + 2, 16, gfx::WHITE);
   if (!Net::radioUp()) return;
 
   uint8_t solid = 0;
@@ -128,15 +169,27 @@ void wifi(int16_t x, int16_t y, uint8_t phase) {
     // fill and drain instead of snapping back to empty. Eight steps.
     uint8_t p = (uint8_t)(phase & 7);
     solid = (p <= 4) ? p : (uint8_t)(8 - p);
+  } else {
+    // Disconnected: a distinct cross at the foot of the signal ramp.
+    for (int i=0; i<2; ++i) {
+      gfx::line(x+i, y+5, x+8+i, y+13, gfx::BLACK);
+      gfx::line(x+i, y+13, x+8+i, y+5, gfx::BLACK);
+    }
+    gfx::frame(x+16, y+3, 6, 11, 2, gfx::BLACK);
+    gfx::frame(x+24, y, 6, 14, 2, gfx::BLACK);
+    return;
   }
 
+  // The unlit bars have the battery's 2 px outline (1 px until 2026-12-15),
+  // so the bars are 6 px wide, not 4: two px of white or grey still shows
+  // inside, and an empty bar never reads as a lit one.
   for (uint8_t i = 0; i < 4; i++) {
-    int16_t h = (int16_t)(5 + i * 3), bx = x + i * 6, by = y + 14 - h;
+    int16_t h = (int16_t)(5 + i * 3), bx = x + i * 8, by = y + 14 - h;
     if (i < solid) {
-      gfx::fillRect(bx, by, 4, h, gfx::BLACK);
+      gfx::fillRect(bx, by, 6, h, gfx::BLACK);
     } else {
-      gfx::rect(bx, by, 4, h, gfx::BLACK);
-      if (dim) gfx::gray50(bx + 1, by + 1, 2, h - 2);
+      gfx::frame(bx, by, 6, h, 2, gfx::BLACK);
+      if (dim) gfx::gray50(bx + 2, by + 2, 2, h - 4);
     }
   }
 }
@@ -195,7 +248,7 @@ void keyLabel(int16_t cx, int16_t y, const char* s) {
 
 void keys(const char* one, const char* two, const char* three,
           const char* hold1) {
-  gfx::fillRect(0, KEYS_SLIM, SCREEN_W, SCREEN_H - KEYS_SLIM, gfx::WHITE);
+  if (!bare) gfx::fillRect(0, KEYS_SLIM, SCREEN_W, SCREEN_H - KEYS_SLIM, gfx::WHITE);
   const char* label[3] = { one, two, three };
   for (uint8_t i = 0; i < 3; i++) {
     if (!label[i] || !*label[i]) continue;
@@ -217,33 +270,36 @@ void keys(const char* one, const char* two, const char* three,
   }
 }
 
+constexpr int8_t KEY_HALO = 2;   // the key tags' white outline, px
 static int16_t tagX(uint8_t i, int16_t w) {
   int16_t x = KEY_COL * (i + 1) + KEY_COL / 2 - w / 2;
   if (x + w > SCREEN_W - SAFE_X) x = SCREEN_W - SAFE_X - w;   // a long one stays clear of the bezel
   return x;
 }
 int16_t keyTagLeft(uint8_t i, const char* label) {
-  return tagX(i, gfx::textFW(label, KEY_TEXT, true) + 10) - 1;
+  return tagX(i, gfx::textFW(label, KEY_TEXT, true) + 10) - KEY_HALO;
 }
 
-void keyTags(const char* one, const char* two, const char* three) {
-  const char* label[3] = { one, two, three };
-  for (uint8_t i = 0; i < 3; i++) {
+void keyTags(const char* one, const char* two, const char* three, const char* hint) {
+  const char* label[4] = { one, two, three, hint };
+  for (uint8_t i = 0; i < 4; i++) {
     if (!label[i] || !*label[i]) continue;
-    // No box: the label and its arrow, each with a 1 px white outline so they
-    // read on the dithered floor. The outline is the same text and arrow
-    // drawn in white one pixel off in every direction, then black on top.
+    // No box: the label and its arrow, each with a KEY_HALO px white outline
+    // so they read on the dithered floor (1 px until 2026-12-15). The outline
+    // is the same text and arrow drawn in white up to KEY_HALO px off in every
+    // direction, the corners rounded off, then black on top.
     const char* s = label[i];
     int16_t w = gfx::textFW(s, KEY_TEXT, true) + 10;
-    int16_t x = tagX(i, w), y = KEYS_Y;
-    for (int8_t dy = -1; dy <= 1; dy++)
-      for (int8_t dx = -1; dx <= 1; dx++) {
+    int16_t x = i == 3 ? SAFE_X + 2 : tagX(i, w), y = KEYS_Y;
+    for (int8_t dy = -KEY_HALO; dy <= KEY_HALO; dy++)
+      for (int8_t dx = -KEY_HALO; dx <= KEY_HALO; dx++) {
         if (!dx && !dy) continue;
+        if (dx * dx + dy * dy > KEY_HALO * KEY_HALO + 1) continue;   // round, not square
         gfx::textF(x + dx, y + dy, s, KEY_TEXT, true, gfx::WHITE);
-        downArrow(x + w - 7 + dx, arrowY(y) + dy, gfx::WHITE);
+        if (i < 3) downArrow(x + w - 7 + dx, arrowY(y) + dy, gfx::WHITE);
       }
     gfx::textF(x, y, s, KEY_TEXT, true, gfx::BLACK);
-    downArrow(x + w - 7, arrowY(y));
+    if (i < 3) downArrow(x + w - 7, arrowY(y));
   }
 }
 
@@ -256,7 +312,12 @@ void alert(const char* line1, const char* line2, const char* btn) {
   gfx::frame(x, y, w, h, 2, gfx::BLACK);
 
   gfx::textBCenter(x + w / 2, y + 24, line1, 3, gfx::BLACK);
-  if (line2 && *line2) gfx::textCenter(x + w / 2, y + 62, line2, 2, gfx::BLACK);
+  // A network's name can run to 32 characters: past the box at 2x, it drops
+  // to 1x on the same centre line rather than spill over the frame.
+  if (line2 && *line2) {
+    bool fits = gfx::textW(line2, 2) <= w - 24;
+    gfx::textCenter(x + w / 2, y + (fits ? 62 : 66), line2, fits ? 2 : 1, gfx::BLACK);
+  }
   button(x + (w - 190) / 2, y + h - 56, 190, 34, btn, true, false);
 }
 
@@ -317,6 +378,21 @@ float settle(uint32_t ms) {
   return expf(-Z * W * t) * (cosf(wd * t) + Z * W / wd * sinf(wd * t));
 }
 
+// The band's pop when a click changes something (2026-12-15): it grows
+// POP_Y px taller at each end and springs back, never smaller than it is
+// (it squeezed in at first), POP_MS in all. pop() is how far out, 1 at the
+// most (below 0 on the spring's ring, drawn as its own size).
+constexpr uint32_t POP_MS = 300;
+constexpr int16_t POP_Y = 4;                  // px out at the most, each end
+float pop(uint32_t ms) {
+  if (ms >= POP_MS) return 0;
+  constexpr float W = 34, Z = 0.42f;
+  const float wd = W * sqrtf(1 - Z * Z);
+  const float tp = atanf(wd / (Z * W)) / wd;   // the deepest moment
+  const float peak = expf(-Z * W * tp) * sinf(wd * tp), t = ms / 1000.0f;
+  return expf(-Z * W * t) * sinf(wd * t) / peak;
+}
+
 RowFx rowFx;
 
 enum : uint8_t { FX_NONE, FX_VALUE, FX_CHECK };
@@ -347,7 +423,8 @@ int16_t List::scrollNow(uint32_t now) const {
 }
 
 bool List::moving(uint32_t now) const {
-  return (bandOff != 0 && now - bandAt < MOTION_MS) ||
+  return (popping && now - popAt < POP_MS) ||
+         (bandOff != 0 && now - bandAt < MOTION_MS) ||
          (scrollOff != 0 && now - scrollAt < MOTION_MS) ||
          (fxKind != FX_NONE && now - fxAt < MOTION_MS);
 }
@@ -355,6 +432,7 @@ bool List::moving(uint32_t now) const {
 void List::stop() {
   bandOff = scrollOff = 0;
   fxKind = FX_NONE;
+  popping = false;
   settling = false;
 }
 
@@ -405,8 +483,15 @@ void List::changed(int8_t dir) {
   settling = true;
 }
 
+int16_t List::popGrow(uint32_t now) const {
+  if (!popping || now - popAt >= POP_MS) return 0;
+  const float v = pop(now - popAt);
+  return v > 0 ? (int16_t)lroundf(POP_Y * v) : 0;
+}
+
 void List::toggled() {
-  fxKind = FX_CHECK; fxIdx = sel; fxAt = millis();
+  fxKind = FX_CHECK; fxIdx = sel; fxAt = popAt = millis();
+  popping = true;
   settling = true;
 }
 
@@ -439,18 +524,25 @@ void List::paintSpan(int16_t a, int16_t b, uint32_t now) {
   bandSpan(now, band, bandEnd);
   if (count) {
     const int16_t bh = bandEnd - band;
-    gfx::invertRect(0, band, SCREEN_W, bh);
+    // Popping, the band reaches out over the rows either side and back.
+    const int16_t g = popGrow(now);
+    gfx::invertRect(0, band - g, SCREEN_W, bh + 2 * g);
     // Mid-slide the band crosses a rule, and XOR would cut it white across
     // the bar. Put the rule's rows back to solid black inside the band.
     for (uint8_t i = 0; i < count; i++) {
       int16_t r0 = rowY(i) + scroll + ROW_H - RULE_H, r1 = r0 + RULE_H;
-      if (r0 < band) r0 = band;
-      if (r1 > bandEnd) r1 = bandEnd;
+      if (r0 < band - g) r0 = band - g;
+      if (r1 > bandEnd + g) r1 = bandEnd + g;
       if (r1 > r0) gfx::fillRect(0, r0, SCREEN_W, r1 - r0, gfx::BLACK);
     }
   }
-  shownTop = band; shownBot = bandEnd;
+  shownTop = band - popGrow(now); shownBot = bandEnd + popGrow(now);
   gfx::clipRows(c0, c1);
+  // A band right under the bar takes the bar's shadow into it.
+  if (y0 == CONTENT_Y) {
+    bool dark = count && band <= y0;
+    if (dark != shadowDark) barShadow(dark);
+  }
 }
 
 void List::paint() { paintSpan(y0, y0 + visible * ROW_H, millis()); }
@@ -464,6 +556,10 @@ void List::refresh(uint8_t idx) {
 
 void List::tick(uint32_t now) {
   bool live = moving(now);
+  // The animations' fast mode while the band, the scroll or a row moves.
+  // (On every live frame: the OS may have dropped it between screens.)
+  if (live) { animOn = true; Display::animate(true); }
+  else if (animOn) { animOn = false; Display::animate(false); }
   if (!live && !settling) return;
   if (!live) stop();                              // the frame at rest
   if (scrollOff != 0 || !live) { paint(); return; }
@@ -471,6 +567,8 @@ void List::tick(uint32_t now) {
   // the last frame and the row playing.
   int16_t t0, t1;
   bandSpan(now, t0, t1);
+  const int16_t g = popGrow(now);
+  t0 -= g; t1 += g;
   int16_t a = t0 < shownTop ? t0 : shownTop;
   int16_t b = (t1 > shownBot ? t1 : shownBot) + RULE_H;
   if (fxKind != FX_NONE) {
@@ -517,6 +615,27 @@ void rowCheck(int16_t y, const char* label, bool on, bool selected) {
   rowEnd(y, selected);
 }
 
+// A solid triangle pointing right, its edges 45-degree stair steps (one px
+// in each row), ARROW_H tall and (ARROW_H + 1) / 2 wide. (Outline chevrons
+// were tried on 2026-12-16 and dropped the same day.)
+constexpr int16_t ARROW_H = 15, ARROW_W = (ARROW_H + 1) / 2;
+void rowMore(int16_t y, const char* label, const char* value, bool selected) {
+  gfx::fillRect(0, y, SCREEN_W, ROW_H, gfx::WHITE);
+  rowText(PAD_X, y, label);
+  const int16_t ax = SCREEN_W - PAD_X - ARROW_W, ay = y + (ROW_H - RULE_H - ARROW_H) / 2;
+  for (int16_t k = 0; k < ARROW_H; k++) {
+    const int16_t d = k < ARROW_H / 2 ? k : ARROW_H - 1 - k;
+    gfx::hline(ax, ay + k, d + 1, gfx::BLACK);
+  }
+  if (value && *value) rowText(ax - 12 - rowTextW(value), y, value);
+  rowEnd(y, selected);
+}
+
+void rowDim(int16_t y) {
+  for (int16_t yy = y; yy < y + ROW_H - RULE_H; yy++)
+    for (int16_t x = (yy & 1); x < SCREEN_W; x += 2) gfx::pixel(x, yy, gfx::WHITE);
+}
+
 void zoomRects(Rect from, Rect to) {
   for (uint8_t s = 1; s <= 5; s++) {
     Rect r;
@@ -543,6 +662,13 @@ constexpr int16_t ASK_BTN_W = 92, ASK_BTN_H = 30;
 void askButton(int16_t cx, int16_t y, const char* label) {
   gfx::fillRect(cx - ASK_BTN_W / 2, y, ASK_BTN_W, ASK_BTN_H, gfx::WHITE);   // square, like the rows
   gfx::textBCenter(cx, y + (ASK_BTN_H - 16) / 2, label, 2, gfx::BLACK);
+}
+// Ease-out-back: 0 to 1, past 1 on the way (further the larger c1 is).
+float backOut(float t, float c1) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const float c3 = c1 + 1, u = t - 1;
+  return 1 + c3 * u * u * u + c1 * u * u;
 }
 }  // namespace
 
@@ -591,13 +717,76 @@ void RowAsk::draw(const List& l, float k) {
 
 bool RowAsk::tick(const List& l, uint32_t now) {
   if (!up()) return false;
+  if (!closing) {
+    // The row opens ~10% past its size and settles back.
+    float t = (float)(now - at) / OPEN_MS;
+    if (t > 1) t = 1;
+    const float k = backOut(t, 1.7f);
+    if (k != shown) draw(l, k);
+    return false;
+  }
   float t = (float)(now - at) / MS;
   if (t > 1) t = 1;
-  float k = 1 - (1 - t) * (1 - t) * (1 - t);   // ease out
-  if (closing) k = 1 - k;
+  float k = 1 - (1 - (1 - t) * (1 - t) * (1 - t));   // ease out, back down
+  if (k > shown) k = shown;                     // from wherever the opening had got to
   if (k != shown) draw(l, k);
-  if (closing && k <= 0) { shut(); return true; }
+  if (k <= 0) { shut(); return true; }
   return false;
+}
+
+void takeScreen(uint8_t* to) {
+  for (int16_t y = 0; y < SCREEN_H; y++) memcpy(to + y * (SCREEN_W / 8), Display::fb[y], SCREEN_W / 8);
+}
+
+bool bothBarred(const uint8_t* a, const uint8_t* b) {
+  for (int16_t j = 0; j < SCREEN_W / 8; j++)
+    if (a[BAR_RULE_Y * (SCREEN_W / 8) + j] || b[BAR_RULE_Y * (SCREEN_W / 8) + j]) return false;
+  return true;
+}
+
+int16_t slideX(uint32_t ms, int8_t dir) {
+  if (ms >= SLIDE_MS) return 0;
+  // Eased out with one overshoot, ~12 px, and straight back: no second
+  // swing (the menus' spring rang on a move this long). An ease-out-back.
+  constexpr float C1 = 0.9f, C3 = C1 + 1;
+  const float t = (float)ms / SLIDE_MS - 1;
+  const float k = -(C3 * t * t * t + C1 * t * t);   // 1 to 0, dipping below 0 once
+  return (int16_t)lroundf(dir * SCREEN_W * k);
+}
+
+void slideRows(const uint8_t* from, const uint8_t* to, int8_t dir, int16_t x, bool keepBar) {
+  constexpr int16_t RB = SCREEN_W / 8, PAD = 8;           // PAD bytes of white each end
+  uint8_t strip[PAD + 2 * RB + PAD + 1];
+  memset(strip, 0xFF, sizeof(strip));
+  // Turning on (+1) the new page is to the right of the old: [old][new].
+  const uint8_t* left = dir > 0 ? from : to;
+  const uint8_t* right = dir > 0 ? to : from;
+  // The strip's pixel under the screen's pixel 0.
+  const int16_t start = PAD * 8 + (dir > 0 ? SCREEN_W - x : -x);
+  const int16_t b0 = start >> 3, sh = start & 7;
+  for (int16_t y = 0; y < SCREEN_H; y++) {
+    // Between two pages with the top bar, its rule and shadow stay where
+    // they are and only what is above and below them slides: a rule that
+    // slid showed its two ends passing.
+    if (keepBar && y >= BAR_RULE_Y && y < CONTENT_Y) {
+      memcpy(Display::fb[y], to + y * RB, RB);
+      continue;
+    }
+    // So does a rule across the whole width on both pages, such as Weather's
+    // line under the reading (2026-12-16): sliding, its ends and the white
+    // between the pages went by.
+    bool rule = true;
+    for (int16_t j = 0; j < RB && rule; j++) rule = !from[y * RB + j] && !to[y * RB + j];
+    if (rule) { memset(Display::fb[y], 0, RB); continue; }
+    memcpy(strip + PAD, left + y * RB, RB);
+    memcpy(strip + PAD + RB, right + y * RB, RB);
+    uint8_t* d = Display::fb[y];
+    if (!sh) memcpy(d, strip + b0, RB);
+    else
+      for (int16_t j = 0; j < RB; j++)
+        d[j] = (uint8_t)((strip[b0 + j] >> sh) | (strip[b0 + j + 1] << (8 - sh)));
+  }
+  Display::markRows(0, SCREEN_H - 1);
 }
 
 }  // namespace ui

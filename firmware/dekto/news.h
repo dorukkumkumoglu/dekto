@@ -27,11 +27,13 @@
 namespace News {
 
 constexpr uint8_t  MAX = 30;                     // the BBC's front page is about 30
-constexpr int16_t  THUMB_W = 72, THUMB_H = 46;
+constexpr int16_t  THUMB_W = 178, THUMB_H = 80;   // a newspaper column wide
 constexpr int16_t  PHOTO_W = SCREEN_W, PHOTO_H = 108;
 constexpr uint32_t MAX_AGE_S = 15 * 60;
 
 void poll();                    // loop task, every loop: publishes, keeps the worker going
+uint32_t generation();          // moves only on a new feed
+const char* link(uint8_t i);    // stable identity across feed refreshes
 uint32_t revision();            // moves whenever anything new can be drawn
 
 bool refresh();                 // asks for the feed; false when offline or already asked

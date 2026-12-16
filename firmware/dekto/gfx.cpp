@@ -157,6 +157,12 @@ void darken(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t percent) {
   Display::markRows(y, y + h - 1);
 }
 
+void rowBits(int16_t y, const uint8_t* bits) {
+  if (y < clipY0 || y >= clipY1) return;
+  memcpy(fb[y], bits, SCREEN_W / 8);
+  Display::markRows(y, y);
+}
+
 void invertRect(int16_t x, int16_t y, int16_t w, int16_t h) {
   if (!clipRect(x, y, w, h)) return;
   int16_t x1 = x + w - 1;

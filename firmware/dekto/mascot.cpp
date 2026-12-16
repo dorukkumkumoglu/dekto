@@ -8,11 +8,38 @@ namespace {
 // ------------------------------------------------------------------ the model
 // The body is a box 72 units square and 11 deep. Units are on the drawing's own
 // grid: u runs left to right from the centre of the front, v up from its foot.
-// Everything on the front is placed exactly as in the reference drawing.
+// Everything on the front is placed as in the reference drawing
+// (Branding/dekto_mascot.ai, the December 2026 revision), measured off it.
 constexpr float HALF = 36, TALL = 72, DEPTH = 11;
 constexpr float UNIT = 1.0f;          // pixels per unit at scale 1: a 72 px body
+constexpr float RIM = 5.25f;          // the black frame round the white front
+constexpr float CORNER = 5.7f;        // the front's corners
+constexpr float BACK_CORNER = 4.2f;   // the back's, a little tighter: the drawing's bevels
+// The screen: a rounded frame 4 units thick, the face inside it.
+constexpr float SCR_U = 27.8f, SCR_V0 = 30.1f, SCR_V1 = 63.2f, SCR_R = 8;
+constexpr float STROKE = 4.05f;       // the drawing's one line weight
+constexpr float GLASS_U = SCR_U - STROKE, GLASS_V0 = SCR_V0 + STROKE, GLASS_V1 = SCR_V1 - STROKE, GLASS_R = 3.8f;
+constexpr float EYE_U = 10.2f, EYE_V = (GLASS_V0 + GLASS_V1) / 2;
+// The speaker grille: three bars, read bottom up, and as long as LISTEN's meter.
+constexpr float GRILL_U = -26.6f, GRILL_LEN = 11.7f, GRILL_H = 2.5f;
+static const float GRILL_V[3] = { 21.3f, 15.4f, 9.7f };
+// The key pad: a rounded well drawn in the line weight, split into three keys
+// by two thinner dividers.
+constexpr float PAD_U0 = -12.45f, PAD_U1 = 26.75f, PAD_V0 = 8.85f, PAD_V1 = 24.6f, PAD_R = 4.8f;
+constexpr float KEY_V0 = PAD_V0 + STROKE, KEY_V1 = PAD_V1 - STROKE;
+static const float KEY_U[3] = { PAD_U0 + STROKE, 2.6f, 13.55f };
+static const float KEY_W[3] = { 0.3f - KEY_U[0], 11.3f - 2.6f, PAD_U1 - STROKE - 13.55f };
+constexpr float KEY_LIT = 1.6f;       // a lit key: filled, but for this much white round it
 
-enum Eyes : uint8_t { E_OPEN, E_BLINK, E_WIDE, E_HAPPY, E_CROSS, E_FLAT, E_SMILE, E_HEART };
+// The body turns with its gaze: looking to its right shows its left side. The
+// camera is a little below it, as in the drawing, so the underside is in view
+// even when it looks straight out, and looking down levels that off.
+constexpr float TILT = 0.43f, TILT_PER_LOOK = 0.45f, NARROW = 0.12f;
+float turnY(float lookY) { return TILT + TILT_PER_LOOK * lookY; }
+
+enum Eyes : uint8_t { E_OPEN, E_BLINK, E_WIDE, E_HAPPY, E_CROSS, E_FLAT, E_SMILE, E_HEART,
+                      E_HALF,    // lids half down: drowsy, and the in-between of a blink
+                      E_SLEEP }; // shut, a soft curve: asleep
 
 // One frame's worth of everything that is drawn.
 struct Frame {
@@ -20,6 +47,7 @@ struct Frame {
   float scale = 1, squash = 0;        // squash > 0 is flattened and wide, < 0 tall
   float lookX = 0.3f, lookY = 0.15f;  // -1..1; also how far the body has turned
   uint8_t eyes = E_OPEN;
+  float   arch = 1;                   // E_HAPPY's height: grows into it from a squint
   bool    blush = false;              // hatch marks under the eyes: tickled
   uint8_t keys = 0;                   // bit i: key i lit
   uint8_t grill[3] = { 12, 12, 12 };
@@ -122,29 +150,52 @@ void note(int16_t x, int16_t y) {
   gfx::fillRect(x + 6, y + 1, 2, 3, gfx::BLACK);
 }
 
+// The ^ of the drawing: a stroke in the line weight, cut square at the feet,
+// up legs that lean in a little and round over the top. Its centre line is
+// v = top - RISE * (|u| / HALF_W)^2.3, which is what the drawing's curve
+// measures. `h` is its height, 1 as drawn: a squint is a lower one, sitting
+// further down the eye. `down` turns it over, for eyes shut.
+void arch(float cu, float cv, float h, bool down = false) {
+  constexpr uint8_t N = 16;
+  constexpr float HALF_W = 6.45f, RISE = 12.8f, TOP = 6.05f, POW = 2.3f;
+  float top = cv + TOP * h - 2.2f * (1 - h);
+  float pu[N + 1], pv[N + 1];
+  for (uint8_t i = 0; i <= N; i++) {                 // denser where the legs are steep
+    float u = HALF_W * sinf(-1.5707963f + 3.1415927f * i / N);
+    float drop = RISE * h * powf(fabsf(u) / HALF_W, POW);
+    pu[i] = cu + u;
+    pv[i] = down ? 2 * cv - (top - drop) : top - drop;
+  }
+  float ox[N + 1], oy[N + 1], ix[N + 1], iy[N + 1];
+  for (uint8_t i = 0; i <= N; i++) {
+    uint8_t a = i ? i - 1 : 0, b = i < N ? i + 1 : N;
+    float tu = pu[b] - pu[a], tv = pv[b] - pv[a], l = hypotf(tu, tv);
+    float nu = -tv / l * STROKE / 2, nv = tu / l * STROKE / 2;
+    ox[i] = SX(pu[i] + nu, pv[i] + nv); oy[i] = SY(pu[i] + nu, pv[i] + nv);
+    ix[i] = SX(pu[i] - nu, pv[i] - nv); iy[i] = SY(pu[i] - nu, pv[i] - nv);
+  }
+  for (uint8_t i = 0; i < N; i++) {
+    float x[4] = { ox[i], ox[i + 1], ix[i + 1], ix[i] }, y[4] = { oy[i], oy[i + 1], iy[i + 1], iy[i] };
+    fillConvex(x, y, 4, gfx::BLACK);
+  }
+}
+
 void eye(float cu, float cv, const Frame& f) {
   float pu = cu + f.lookX * 3, pv = cv + f.lookY * 3;    // pupils follow the gaze
   switch (f.eyes) {
-    case E_BLINK: box(cu - 5.5f, cv - 1.5f, cu + 5.5f, cv + 1.5f, 0, gfx::BLACK); break;
+    // Lids come down over the pupil, so a blink stays where it was looking.
+    case E_HALF:  box(pu - 3.7f, pv - 5.25f, pu + 3.7f, pv + 0.2f, 2.4f, gfx::BLACK); break;
+    case E_BLINK: box(pu - 4.6f, pv - 4.0f, pu + 4.6f, pv - 1.0f, 1.5f, gfx::BLACK); break;
     case E_FLAT:  box(cu - 5.5f, cv - 3.5f, cu + 5.5f, cv - 0.5f, 0, gfx::BLACK); break;
+    case E_SLEEP: arch(cu, cv - 1.5f, 0.3f, true); break;
     case E_WIDE: {
-      if (!square()) { box(pu - 5.5f, pv - 5.5f, pu + 5.5f, pv + 5.5f, 5.5f, gfx::BLACK); }
-      else gfx::fillCircle(PX(pu), PY(pv), (int16_t)lroundf(5.5f * xf.ux), gfx::BLACK);
+      if (!square()) { box(pu - 5.6f, pv - 5.6f, pu + 5.6f, pv + 5.6f, 5.6f, gfx::BLACK); }
+      else gfx::fillCircle(PX(pu), PY(pv), (int16_t)lroundf(5.6f * xf.ux), gfx::BLACK);
       box(pu - 3, pv + 1, pu - 1, pv + 3, 0, gfx::WHITE);   // a catchlight: it is paying attention
       break;
     }
-    case E_HAPPY:                                    // the ^ ^ of the drawing it came from
-      pen(cu - 6, cv - 5, cu - 4, cv + 2, 4);
-      pen(cu - 4, cv + 2, cu - 1, cv + 6, 4);
-      pen(cu - 1, cv + 6, cu + 1, cv + 6, 4);
-      pen(cu + 1, cv + 6, cu + 4, cv + 2, 4);
-      pen(cu + 4, cv + 2, cu + 6, cv - 5, 4);
-      break;
-    case E_SMILE:                                    // eyes squeezed into a soft smile:
-      pen(cu - 6, cv - 1, cu - 3, cv + 2, 4);        // the ^ ^ on its way, half closed
-      pen(cu - 3, cv + 2, cu + 3, cv + 2, 4);
-      pen(cu + 3, cv + 2, cu + 6, cv - 1, 4);
-      break;
+    case E_HAPPY: arch(cu, cv, f.arch); break;     // the ^ ^ of the drawing
+    case E_SMILE: arch(cu, cv, 0.45f); break;      // squeezed into a soft smile: ^ ^ on its way
     case E_HEART:                                    // smitten
       heart((int16_t)lroundf(SX(cu, cv + 1.5f)), (int16_t)lroundf(SY(cu, cv + 1.5f)), (int16_t)lroundf(3 * unitPx()));
       break;
@@ -152,8 +203,75 @@ void eye(float cu, float cv, const Frame& f) {
       pen(cu - 4, cv + 4, cu + 4, cv - 4, 3);
       pen(cu + 4, cv + 4, cu - 4, cv - 4, 3);
       break;
-    default: box(pu - 3.5f, pv - 5, pu + 3.5f, pv + 5, 3, gfx::BLACK); break;
+    default: box(pu - 3.7f, pv - 5.25f, pu + 3.7f, pv + 5.25f, 3.7f, gfx::BLACK); break;
   }
+}
+
+// Everything on the front, for body() and the exploded view alike. (fu, fv)
+// slides the screen, which leads a turn; the pad and grille go half as far.
+void screenAndFace(const Frame& f, float fu, float fv) {
+  box(-SCR_U + fu, SCR_V0 + fv, SCR_U + fu, SCR_V1 + fv, SCR_R, gfx::BLACK);
+  if (f.screen >= 1) {
+    box(-GLASS_U + fu, GLASS_V0 + fv, GLASS_U + fu, GLASS_V1 + fv, GLASS_R, gfx::WHITE);
+    eye(-EYE_U + fu * 1.4f, EYE_V + fv * 1.4f, f);
+    eye(EYE_U + fu * 1.4f, EYE_V + fv * 1.4f, f);
+  } else if (f.screen > 0) {
+    // Warming up: a line across the middle of the dark glass opens out to
+    // fill it, a little narrower than the glass until it is nearly there.
+    float h = (GLASS_V1 - GLASS_V0) / 2 * f.screen, w = GLASS_U - 6 + 6 * f.screen;
+    box(-w + fu, EYE_V - h + fv, w + fu, EYE_V + h + fv, 0, gfx::WHITE);
+  }
+  if (f.blush)                                       // three short strokes on each cheek,
+    for (int8_t side = -1; side <= 1; side += 2)     // under the outer foot of each eye
+      for (uint8_t i = 0; i < 3; i++) {
+        float bu = side * 15.5f + fu * 1.4f + i * 2.5f - 2.5f, bv = GLASS_V0 + 2.1f + fv * 1.4f;
+        pen(bu - 0.6f, bv - 1.2f, bu + 0.6f, bv + 1.2f, 1.2f);
+      }
+}
+void grille(const Frame& f, float gu) {
+  for (uint8_t i = 0; i < 3; i++)
+    if (f.grill[i]) box(GRILL_U + gu, GRILL_V[i], GRILL_U + gu + f.grill[i] * (GRILL_LEN / 12), GRILL_V[i] + GRILL_H, 0, gfx::BLACK);
+}
+// A key's face, `in` units inside its opening (a loose cap is a little smaller).
+void keyFace(const Frame& f, uint8_t i, float gu, float in = 0) {
+  float u0 = KEY_U[i] + gu + in, u1 = KEY_U[i] + gu + KEY_W[i] - in, v0 = KEY_V0 + in, v1 = KEY_V1 - in;
+  box(u0, v0, u1, v1, 0.8f, gfx::WHITE);
+  if (f.keys & (1 << i)) box(u0 + KEY_LIT, v0 + KEY_LIT, u1 - KEY_LIT, v1 - KEY_LIT, 0, gfx::BLACK);
+}
+constexpr float CAP_IN = 0.7f;
+
+// A convex polygon around every point given: the solid body is the hull of
+// its front and back faces.
+void fillHull(float* x, float* y, uint8_t n, uint8_t c) {
+  for (uint8_t i = 1; i < n; i++)                    // by x, then y
+    for (uint8_t j = i; j > 0 && (x[j] < x[j - 1] || (x[j] == x[j - 1] && y[j] < y[j - 1])); j--) {
+      float t = x[j]; x[j] = x[j - 1]; x[j - 1] = t;
+      t = y[j]; y[j] = y[j - 1]; y[j - 1] = t;
+    }
+  float hx[64], hy[64];
+  uint8_t k = 0;
+  auto cross = [&](uint8_t a, uint8_t b, uint8_t i) {
+    return (hx[b] - hx[a]) * (y[i] - hy[a]) - (hy[b] - hy[a]) * (x[i] - hx[a]);
+  };
+  for (uint8_t i = 0; i < n; i++) {                  // lower
+    while (k >= 2 && cross(k - 2, k - 1, i) <= 0) k--;
+    hx[k] = x[i]; hy[k] = y[i]; k++;
+  }
+  for (int16_t i = n - 2, lo = k + 1; i >= 0; i--) { // upper
+    while (k >= lo && cross(k - 2, k - 1, i) <= 0) k--;
+    hx[k] = x[i]; hy[k] = y[i]; k++;
+  }
+  fillConvex(hx, hy, k - 1, c);
+}
+// The corners of a rounded rectangle on the front, offset (ox, oy) pixels.
+uint8_t cornerPts(float r, float ox, float oy, float* x, float* y, uint8_t n) {
+  const float cu[4] = { HALF - r, -HALF + r, -HALF + r, HALF - r }, cv[4] = { TALL - r, TALL - r, r, r };
+  for (uint8_t q = 0; q < 4; q++)
+    for (uint8_t k = 0; k <= 6; k++) {
+      float a = (q + k / 6.0f) * 1.5707963f, u = cu[q] + r * cosf(a), v = cv[q] + r * sinf(a);
+      x[n] = SX(u, v) + ox; y[n] = SY(u, v) + oy; n++;
+    }
+  return n;
 }
 
 // ------------------------------------------------------------------ stage
@@ -185,9 +303,23 @@ float lift = 0, vLift = 0;                 // ballistic
 float squash = 0, vSquash = 0, squashTo = 0;
 float scale = 1, vScale = 0, scaleTo = 1;
 float posX = 0, vPosX = 0, posTo = 0;
-float lookX = 0.3f, lookY = 0.15f, lookToX = 0.3f, lookToY = 0.15f;
-uint32_t nextGlance = 0, nextHop = 0, nextBlink = 0, blinkUntil = 0, nextBeat = 0, nextZ = 0;
-bool     hopped2 = false;
+float lookX = 0.3f, lookY = 0.15f, lookToX = 0.3f, lookToY = 0.15f, vLookX = 0, vLookY = 0;
+uint32_t nextGlance = 0, nextHop = 0, nextBlink = 0, nextBeat = 0, nextZ = 0;
+// A blink: lids half down, shut, half up again, over a few frames.
+constexpr uint32_t BLINK_MS = 150;
+uint32_t blinkAt = 0;
+bool     blinkOn = false;
+void blinkNow(uint32_t now) { blinkAt = now; blinkOn = true; }
+bool blinkingAt(uint32_t now) { return blinkOn && now - blinkAt < BLINK_MS; }
+// A hop it means to make crouches first: a beat of squash, then up. Hops that
+// answer something (a voice, a fright, a tickle) go at once.
+constexpr uint32_t CROUCH_MS = 90;
+float    hopSoonV = 0;
+uint32_t hopSoonAt = 0;
+bool     hopped1 = false, hopped2 = false;
+// How tall its ^ ^ is: they grow out of a squint over a few frames.
+float    archNow = 1;
+bool     wasArch = false;                   // ^ ^ last frame
 uint32_t tickledUntil = 0, lastTickle = 0, lastGiggle = 0, startledUntil = 0, nextStartle = 0;
 uint8_t  tickles = 0;
 // How tickled it is, 0..1: each detent adds to it, and it drains away in a
@@ -223,6 +355,12 @@ void hop(float v) {
   vLift = v;
   vSquash -= v * 0.006f;                   // stretch on take-off
 }
+void hopSoon(float v, uint32_t now) {
+  if (lift > 0.5f || hopSoonV > 0) return;
+  hopSoonV = v;
+  hopSoonAt = now + CROUCH_MS;
+  vSquash += 1.6f;                         // down into the crouch
+}
 
 void spring(float& x, float& v, float to, float k, float c, float dt) {
   v += (-k * (x - to) - c * v) * dt;
@@ -244,9 +382,9 @@ void physics(float dt) {
   spring(posX, vPosX, posTo, 90, 12, dt);
   spring(openK, vOpen, xray && openTo ? 1.0f : 0.0f, 42, 8, dt);
   if (!xray && openK < 0.002f) { openK = 0; vOpen = 0; }
-  float e = dt * 9; if (e > 1) e = 1;
-  lookX += (lookToX - lookX) * e;
-  lookY += (lookToY - lookY) * e;
+  // A turn of the head overshoots a touch and settles: it means to look.
+  spring(lookX, vLookX, lookToX, 300, 19, dt);
+  spring(lookY, vLookY, lookToY, 300, 19, dt);
   if (squash > 0.32f) squash = 0.32f;
   if (squash < -0.3f) squash = -0.3f;
   for (Z& z : zs) if (z.on) {
@@ -265,7 +403,7 @@ void direct(uint32_t now) {
   f.grill[0] = f.grill[1] = f.grill[2] = 12;
   f.screen = 1;
   squashTo = 0; scaleTo = 1; posTo = 0;
-  bool blinking = now < blinkUntil;
+  bool blinking = blinkingAt(now);
   if (xray && !flipArmed) { nextFlip = now + FIRST_OPEN_MS; flipArmed = true; }
   if (xray && (int32_t)(now - nextFlip) >= 0) {
     openTo = !openTo;
@@ -281,10 +419,10 @@ void direct(uint32_t now) {
         lookToY = rnd(-0.35f, 0.55f);
         posTo = rnd(-8, 8);
         nextGlance = now + (uint32_t)rnd(900, 3200);
-        if (rnd(0, 1) < 0.5f) blinkUntil = now + 130;  // a cartoon blinks as it looks
+        if (rnd(0, 1) < 0.5f) blinkNow(now);           // a cartoon blinks as it looks
       } else posTo = posX;
       if (now >= nextHop) {
-        hop(rnd(160, 300));
+        hopSoon(rnd(160, 300), now);
         nextHop = now + (uint32_t)rnd(3500, 8000);
       }
       break;
@@ -330,11 +468,11 @@ void direct(uint32_t now) {
     case HAPPY:
       // Jumps for joy, then a second, smaller one; big and pleased, then calms.
       f.eyes = E_HAPPY; f.keys = 7;
-      if (t < 0.05f) hop(360);
-      if (!hopped2 && t > 0.75f) { hop(260); hopped2 = true; }
+      if (!hopped1) { hopSoon(360, now); hopped1 = true; }
+      if (!hopped2 && t > 0.8f) { hopSoon(260, now); hopped2 = true; }
       scaleTo = t < 1.4f ? 1.2f : 1.07f;
       lookToX = 0.12f * sinf(T * 2.5f); lookToY = 0.2f;
-      if (t > 3 && now >= nextHop) { hop(rnd(140, 220)); nextHop = now + (uint32_t)rnd(2500, 5000); }
+      if (t > 3 && now >= nextHop) { hopSoon(rnd(140, 220), now); nextHop = now + (uint32_t)rnd(2500, 5000); }
       blinking = false;
       break;
 
@@ -350,7 +488,7 @@ void direct(uint32_t now) {
       break;
 
     case SLEEPY:
-      f.eyes = E_FLAT;
+      f.eyes = E_SLEEP;
       scaleTo = 0.9f + 0.03f * sinf(T * 1.3f);
       squashTo = 0.06f + 0.05f * sinf(T * 1.3f);
       lookToX = 0.25f; lookToY = -0.3f;
@@ -377,7 +515,7 @@ void direct(uint32_t now) {
         scaleTo = 0.95f; squashTo = 0.06f; lookToY = -0.3f;
         f.keys = 1;
       } else if (t < OPEN) {
-        f.eyes = t < BLINK ? E_FLAT : E_BLINK;
+        f.eyes = t < BLINK ? E_HALF : E_BLINK;   // drowsy, then a blink
         scaleTo = 1; squashTo = 0; lookToY = -0.1f;
         f.keys = 3;
       } else if (t < READY) {
@@ -455,11 +593,26 @@ void direct(uint32_t now) {
 
   if (cur == IDLE || cur == THINK || cur == WRITE) {
     if (now >= nextBlink) {
-      blinkUntil = now + 130;
+      blinkNow(now);
       nextBlink = now + (uint32_t)rnd(2200, 5200);
     }
-    if (blinking) f.eyes = E_BLINK;
+    if (blinking) {
+      uint32_t b = now - blinkAt;
+      f.eyes = b < BLINK_MS / 4 || b >= BLINK_MS * 3 / 4 ? E_HALF : E_BLINK;
+    }
   }
+
+  // The crouch before a hop it chose to make: squashed down, then up.
+  if (hopSoonV > 0) {
+    squashTo += 0.14f;
+    if ((int32_t)(now - hopSoonAt) >= 0) { float v = hopSoonV; hopSoonV = 0; hop(v); }
+  }
+
+  // ^ ^ grow out of a squint rather than appearing; a smile is a low one.
+  bool happy = f.eyes == E_HAPPY;
+  if (happy) archNow = wasArch ? archNow + (1 - archNow) * 0.65f : 0.45f;
+  wasArch = happy;
+  f.arch = archNow;
 }
 
 // ------------------------------------------------------------ exploded view
@@ -510,8 +663,6 @@ void board(float u0, float v0, float u1, float v1) {
   box(u0, v0, u1, v1, 1.5f, gfx::BLACK);
   box(u0 + 1.2f, v0 + 1.2f, u1 - 1.2f, v1 - 1.2f, 1, gfx::WHITE);
 }
-
-static const float KEY_U[3] = { -8, 4, 14 }, KEY_W[3] = { 10, 8, 10 };
 
 void layerBack() {
   solid(0, -11, -8, [] { box(-HALF, 0, HALF, TALL, 6, gfx::BLACK); });
@@ -564,7 +715,7 @@ void partWheel() {                                    // a ridged roller on the 
 }
 void partSwitch(uint8_t i) {                          // a dark block, its stem a white cross
   static float u0, u1;
-  u0 = KEY_U[i] - 0.5f; u1 = KEY_U[i] + KEY_W[i] + 0.5f;
+  u0 = KEY_U[i] - 0.3f; u1 = KEY_U[i] + KEY_W[i] + 0.3f;
   solid(1, -7, -4, [] { box(u0, 11, u1, 24, 1, gfx::BLACK); });
   float c = (u0 + u1) / 2;
   box(u0, 11, u1, 24, 1, gfx::BLACK);
@@ -593,45 +744,31 @@ void layerDisplay(const Frame& f) {
   solid(2, -4, -2.5f, [] { box(-33, 24, 31, 66, 2, gfx::BLACK); });
   board(-33, 24, 31, 66);
   box(-14, 18, -8, 24.5f, 0.5f, gfx::BLACK);         // the flex tail
-  box(-28, 30, 28, 62, 8, gfx::BLACK);               // the glass
-  if (f.screen >= 1) {
-    box(-24, 34, 24, 58, 5, gfx::WHITE);
-    eye(-10, 46, f);
-    eye(10, 46, f);
-  } else if (f.screen > 0) {
-    float h = 12 * f.screen, w = 18 + 6 * f.screen;
-    box(-w, 46 - h, w, 46 + h, 0, gfx::WHITE);
-  }
-  if (f.blush)
-    for (int8_t side = -1; side <= 1; side += 2)
-      for (uint8_t i = 0; i < 3; i++) {
-        float bu = side * 19 + i * 2.5f - 2.5f;
-        pen(bu - 0.6f, 35.8f, bu + 0.6f, 38.2f, 1.2f);
-      }
+  screenAndFace(f, 0, 0);                            // the glass, and the face on it
 }
 
 // The front shell: an outer wall 8 deep and a top plate 2 thick, with the
 // screen window cut clean through, so whatever is behind shows in it.
 void frontWall() {
-  box(-HALF, 0, HALF, 12, 6, gfx::BLACK);
-  box(-HALF, 60, HALF, TALL, 6, gfx::BLACK);
-  box(-HALF, 6, -30, 66, 0, gfx::BLACK);
-  box(30, 6, HALF, 66, 0, gfx::BLACK);
+  box(-HALF, 0, HALF, 2 * CORNER, CORNER, gfx::BLACK);
+  box(-HALF, TALL - 2 * CORNER, HALF, TALL, CORNER, gfx::BLACK);
+  box(-HALF, RIM, -HALF + RIM, TALL - RIM, 0, gfx::BLACK);
+  box(HALF - RIM, RIM, HALF, TALL - RIM, 0, gfx::BLACK);
 }
 void framePlate(uint8_t c) {
-  box(-30, 6, 30, 30, 0, c);
-  box(-30, 62, 30, 66, 0, c);
-  box(-30, 30, -28, 62, 0, c);
-  box(28, 30, 30, 62, 0, c);
+  constexpr float IN = HALF - RIM;
+  box(-IN, RIM, IN, SCR_V0, 0, c);
+  box(-IN, SCR_V1, IN, TALL - RIM, 0, c);
+  box(-IN, SCR_V0, -SCR_U, SCR_V1, 0, c);
+  box(SCR_U, SCR_V0, IN, SCR_V1, 0, c);
 }
 void layerFront(const Frame& f) {
   solid(3, -8, 0, [] { frontWall(); });
   solid(3, -2, 0, [] { framePlate(gfx::BLACK); });
   frontWall();
   framePlate(gfx::WHITE);
-  for (uint8_t i = 0; i < 3; i++)
-    if (f.grill[i]) box(-26, 23 - i * 6, -26 + f.grill[i], 25 - i * 6, 0, gfx::BLACK);
-  box(-12, 10, 28, 26, 4, gfx::BLACK);               // the key well
+  grille(f, 0);
+  box(PAD_U0, PAD_V0, PAD_U1, PAD_V1, PAD_R, gfx::BLACK);   // the key well
 }
 
 void layerKeys(const Frame& f) {
@@ -640,11 +777,10 @@ void layerKeys(const Frame& f) {
   for (uint8_t n = 0; n < 3; n++) {
     uint8_t i = order[n];
     static float u0, u1;
-    u0 = KEY_U[i]; u1 = KEY_U[i] + KEY_W[i];
-    solid(4, 0, 1.5f, [] { box(u0, 14, u1, 22, 1, gfx::BLACK); });
-    box(u0, 14, u1, 22, 1, gfx::BLACK);
-    box(u0 + 0.9f, 14.9f, u1 - 0.9f, 21.1f, 0.6f, gfx::WHITE);
-    if (f.keys & (1 << i)) box(u0 + 2, 16, u1 - 2, 20, 0, gfx::BLACK);
+    u0 = KEY_U[i] + CAP_IN; u1 = KEY_U[i] + KEY_W[i] - CAP_IN;
+    solid(4, 0, 1.5f, [] { box(u0, KEY_V0 + CAP_IN, u1, KEY_V1 - CAP_IN, 0.8f, gfx::BLACK); });
+    box(u0, KEY_V0 + CAP_IN, u1, KEY_V1 - CAP_IN, 0.8f, gfx::BLACK);   // its rim, so it reads over the glass
+    keyFace(f, i, 0, CAP_IN + 0.9f);
   }
 }
 
@@ -664,7 +800,7 @@ void exploded(const Frame& f, float cx, float floorY, float room, float up) {
   // Starting from the body as it stands (turned by its gaze), so it does not
   // jump as it begins to come apart.
   float b = smooth(t / 0.4f);
-  V2 U0 = { 1 - 0.18f * fabsf(f.lookX), 0 }, V0 = { 0, -1 }, W0 = { f.lookX, -f.lookY };
+  V2 U0 = { 1 - NARROW * fabsf(f.lookX), 0 }, V0 = { 0, -1 }, W0 = { f.lookX, -turnY(f.lookY) };
   cam.U = { U0.x + (Ur.x - U0.x) * b, U0.y + (Ur.y - U0.y) * b };
   cam.V = { V0.x + (Vr.x - V0.x) * b, V0.y + (Vr.y - V0.y) * b };
   cam.W = { W0.x + (Wr.x - W0.x) * b, W0.y + (Wr.y - W0.y) * b };
@@ -702,61 +838,38 @@ void exploded(const Frame& f, float cx, float floorY, float room, float up) {
 void body(const Frame& f, float cx, float floorY, float room, float up) {
   if (openK > 0.01f) { exploded(f, cx, floorY, room, up); return; }
   float S = UNIT * f.scale;
-  float kx = S * (1 + f.squash) * (1 - 0.18f * fabsf(f.lookX));   // turned: narrower front
+  float kx = S * (1 + f.squash) * (1 - NARROW * fabsf(f.lookX));   // turned: narrower front
   float ky = S * (1 - f.squash);
   if (HALF * kx > room) kx = room / HALF;
+  // Where the back face is, from the front: on whichever side it is turning
+  // away from, and below it unless it is looking well down.
+  float dx = -f.lookX * DEPTH * S, dy = turnY(f.lookY) * DEPTH * S;
   // Out of headroom, the jump gives way first, then the stretch.
   float lift = f.lift, depth = DEPTH * S;
   if (lift >= 0) {                         // below the floor is a hopTo() on its way up
     if (lift + TALL * ky + depth > up) lift = up - TALL * ky - depth;
     if (lift < 0) { lift = 0; if (TALL * ky + depth > up) ky = (up - depth) / TALL; }
   }
-  xf = upright(cx, floorY - lift, kx, ky);
+  // It stands on whichever edge is lowest, so the underside in view does not
+  // sink into the floor.
+  xf = upright(cx, floorY - lift - (dy > 0 ? dy : 0), kx, ky);
 
-  // The box: the far face swept forward to the near one gives the solid sides,
-  // on whichever side it is turning away from. Looking up shows the underside,
-  // as in the drawing; looking down shows the top.
-  float dx = -f.lookX * DEPTH * S, dy = f.lookY * DEPTH * S;
-  int16_t steps = (int16_t)ceilf(fmaxf(fabsf(dx), fabsf(dy)));
-  for (int16_t i = steps; i >= 1; i--) {
-    float k = (float)i / steps;
-    Xf keep = xf;
-    xf.ox += dx * k; xf.oy += dy * k;
-    box(-HALF, 0, HALF, TALL, 6, gfx::BLACK);
-    xf = keep;
-  }
-  box(-HALF, 0, HALF, TALL, 6, gfx::BLACK);
-  box(-30, 6, 30, 66, 0, gfx::WHITE);
+  // The box: the hull of the front and the back faces gives the solid sides,
+  // with the drawing's bevels where the back's tighter corners meet the front's.
+  float px[64], py[64];
+  uint8_t n = cornerPts(CORNER, 0, 0, px, py, 0);
+  n = cornerPts(BACK_CORNER, dx, dy, px, py, n);
+  fillHull(px, py, n, gfx::BLACK);
+  box(-HALF + RIM, RIM, HALF - RIM, TALL - RIM, 0, gfx::WHITE);
 
   // The front's contents slide toward where it looks — the screen most, as the
   // nearest thing to a face — which is what sells the turn.
   float fu = f.lookX * 4, fv = f.lookY * 3;
-  box(-28 + fu, 30 + fv, 28 + fu, 62 + fv, 8, gfx::BLACK);
-  if (f.screen >= 1) {
-    box(-24 + fu, 34 + fv, 24 + fu, 58 + fv, 5, gfx::WHITE);
-    eye(-10 + fu * 1.4f, 46 + fv * 1.4f, f);
-    eye(10 + fu * 1.4f, 46 + fv * 1.4f, f);
-  } else if (f.screen > 0) {
-    // Warming up: a line across the middle of the dark glass opens out to
-    // fill it, a little narrower than the glass until it is nearly there.
-    float h = 12 * f.screen, w = 18 + 6 * f.screen;
-    box(-w + fu, 46 - h + fv, w + fu, 46 + h + fv, 0, gfx::WHITE);
-  }
-  if (f.blush)                                       // three short strokes on each cheek
-    for (int8_t side = -1; side <= 1; side += 2)
-      for (uint8_t i = 0; i < 3; i++) {
-        float bu = side * 19 + fu * 1.4f + i * 2.5f - 2.5f, bv = 37 + fv * 1.4f;
-        pen(bu - 0.6f, bv - 1.2f, bu + 0.6f, bv + 1.2f, 1.2f);
-      }
-
+  screenAndFace(f, fu, fv);
   float gu = fu * 0.5f;
-  for (uint8_t i = 0; i < 3; i++)
-    if (f.grill[i]) box(-26 + gu, 23 - i * 6, -26 + gu + f.grill[i], 25 - i * 6, 0, gfx::BLACK);
-  box(-12 + gu, 10, 28 + gu, 26, 4, gfx::BLACK);
-  for (uint8_t i = 0; i < 3; i++) {
-    box(KEY_U[i] + gu, 14, KEY_U[i] + KEY_W[i] + gu, 22, 1, gfx::WHITE);
-    if (f.keys & (1 << i)) box(KEY_U[i] + 2 + gu, 16, KEY_U[i] + KEY_W[i] - 2 + gu, 20, 0, gfx::BLACK);
-  }
+  grille(f, gu);
+  box(PAD_U0 + gu, PAD_V0, PAD_U1 + gu, PAD_V1, PAD_R, gfx::BLACK);
+  for (uint8_t i = 0; i < 3; i++) keyFace(f, i, gu);
 }
 
 void render() {
@@ -801,7 +914,7 @@ void render() {
   // side (sign) plus a little spread.
   for (Z& z : zs) if (z.on) {
     int16_t zx, zy;
-    if (z.kind == P_Z) { zx = PX(HALF) - 30 + (int16_t)z.x; zy = PY(TALL) + (int16_t)z.y; }
+    if (z.kind == P_Z) { zx = PX(HALF) - 30 + (int16_t)z.x; zy = PY(TALL) - 10 + (int16_t)z.y; }   // from just over its top
     else {
       float side = z.x < 0 ? -1 : 1;
       zx = (int16_t)(xf.ox + side * (HALF * xf.ux + 14) + z.x * 0.3f + 6 * sinf(z.age * 5)) - 4;
@@ -874,14 +987,16 @@ void setMood(Mood m, uint32_t now) {
   if (m == cur) return;
   cur = m;
   since = now;
-  hopped2 = false;
+  hopped1 = hopped2 = false;
+  hopSoonV = 0;
   nextBeat = nextZ = now;
   nextHop = now + (uint32_t)rnd(1500, 4000);
   for (Z& z : zs) z.on = false;
   if (m == WAKE) {           // it starts asleep where it stands, not springing there
     scale = 0.95f; squash = 0.06f; posX = lift = 0;
     vScale = vSquash = vPosX = vLift = 0;
-    lookX = lookToX = 0; lookY = lookToY = -0.3f;
+    lookX = lookToX = 0; lookY = lookToY = -0.3f; vLookX = vLookY = 0;
+    wasArch = false;
   }
 }
 

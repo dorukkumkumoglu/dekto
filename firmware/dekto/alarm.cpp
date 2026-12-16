@@ -71,7 +71,7 @@ bool due() {
   if (!now) return false;
   if (!rtcDealt) rtcDealt = now;        // the clock was just set: nothing is owed
   if (rtcSnooze && now >= rtcSnooze) return true;
-  if (!alarmOn) return false;
+  if (!alarmOn || !Clock::localValid()) return false;
   uint32_t at = lastRing(now);
   return at > rtcDealt && now - at < LATE_S;
 }
@@ -111,7 +111,7 @@ int32_t secondsLeft() {
   if (!now) return -1;
   int64_t best = -1;
   if (rtcSnooze) best = rtcSnooze > now ? rtcSnooze - now : 0;
-  if (alarmOn) {
+  if (alarmOn && Clock::localValid()) {
     uint32_t at = lastRing(now), dealt = rtcDealt ? rtcDealt : now;
     // Owed and not yet rung (the loop is about to): now. Otherwise tomorrow's.
     int64_t left = (at > dealt && now - at < LATE_S) ? 0 : (int64_t)at + 86400 - now;
@@ -126,7 +126,7 @@ void timeStr(uint16_t m, char* out, size_t cap) {
 
 void status(char* out, size_t cap) {
   if (!alarmOn && !rtcSnooze) { snprintf(out, cap, "Off"); return; }
-  if (!Clock::valid()) { snprintf(out, cap, "Clock not set"); return; }
+  if (!Clock::localValid()) { snprintf(out, cap, "Clock not set"); return; }
   if (rtcSnooze) {
     int64_t local = (int64_t)rtcSnooze + Clock::utcOffset();
     char t[8];

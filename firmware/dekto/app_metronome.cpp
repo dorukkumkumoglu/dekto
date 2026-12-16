@@ -83,6 +83,16 @@ void enter() {
 
 void leave() { Buzzer::stop(); }
 
+void resumePractice() {
+  bool wasRunning = running;
+  enter();
+  if (wasRunning) {
+    running = true;
+    nextBeatUs = esp_timer_get_time();
+    paintState();
+  }
+}
+
 bool event(const Event& e) {
   switch (e.type) {
     case EV_ENC: {
@@ -143,4 +153,4 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_metronome = { "Metronome", iconMetronome, enter, leave, event, tick, 5 };
+const App app_metronome = { "Metronome", iconMetronome, enter, leave, event, tick, 5, leave, resumePractice };

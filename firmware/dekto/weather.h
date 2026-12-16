@@ -58,7 +58,7 @@ int8_t     findCity(const char* name);
 void       cityList(char* out, size_t cap);
 
 // Refreshes itself whenever something else already has the radio up. The clock
-// gets its UTC offset from this response and has no other source, so waiting
+// refreshes the home offset from this response, so waiting
 // for someone to open the Weather app meant booting on UTC.
 void tick(uint32_t now);
 bool fetching();

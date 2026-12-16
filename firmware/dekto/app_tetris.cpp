@@ -332,7 +332,9 @@ void startFastFall(uint32_t now) {
   Buzzer::play(SND_DROP, 2, CAT_APP);
 }
 
+bool paused = false;
 void enter() {
+  paused = false;
   paintChrome();
 
   memset(board, 0, sizeof(board));
@@ -352,6 +354,16 @@ void enter() {
                 "Start");
 }
 
+void suspendGame() { fastFall = false; }
+void resumeGame() {
+  if (st == ST_READY) { enter(); return; }
+  paintChrome(); paintField(); paintScore(); paintNext();
+  if (st == ST_OVER) { showGameOver(); return; }
+  if (st == ST_RUN) paintPiece(true);
+  paused = true;
+  portraitAlert("Paused", "Press 1 to continue", nullptr, nullptr, "Resume");
+}
+
 void updateLandingAfterMove(uint32_t now) {
   if (collides(curPiece, curRot, curX, (int8_t)(curY + 1))) {
     landing = true;
@@ -363,6 +375,19 @@ void updateLandingAfterMove(uint32_t now) {
 
 bool event(const Event& e) {
   uint32_t now = millis();
+  if (paused) {
+    if (e.type == EV_SELECT) {
+      paused = false;
+      paintChrome(); paintField(); paintScore(); paintNext();
+      if (st == ST_CLEAR) collapse(now);
+      else {
+        paintPiece(true);
+        nextFall = now + fallMs;
+        if (landing) lockAt = now + LOCK_DELAY_MS;
+      }
+    }
+    return e.type != EV_HOME && e.type != EV_BACK;
+  }
   switch (e.type) {
     case EV_ENC: {
       if (st != ST_RUN) return true;
@@ -424,6 +449,7 @@ bool event(const Event& e) {
 }
 
 void tick(uint32_t now) {
+  if (paused) return;
   // spawn() can end the game after a normal lock or a collapse. Reporting it
   // in one place beats catching it in every path.
   if (st == ST_OVER) {
@@ -458,4 +484,4 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_tetris = { "Tetris", iconTetris, enter, nullptr, event, tick, 20 };
+const App app_tetris = { "Tetris", iconTetris, enter, nullptr, event, tick, 20, suspendGame, resumeGame };

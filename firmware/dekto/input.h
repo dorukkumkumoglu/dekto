@@ -1,4 +1,4 @@
-// input.h — encoder (interrupt, quadrature) + three switches (polled, debounced).
+// input.h - encoder (interrupt, quadrature, see encoder.h) + three switches (polled, debounced).
 #pragma once
 #include "config.h"
 
@@ -24,11 +24,13 @@ namespace Input {
 void begin();
 void poll(uint32_t now);            // debounce + drain the encoder into the queue
 bool pop(Event& out);
+void inject(uint8_t type, int8_t v);  // as if pressed: the serial test hooks (AI EV)
 void flushQueue();
 bool anyButtonDown();
 bool switchDown(uint8_t i);         // 0..2 = switch 1..3, debounced, for apps that need held state
 uint32_t lastActivity();
 void markActivity();              // a bounded foreground operation is still active
 void setEncoderInverted(bool v);
+void setTrace(void (*fn)(const char*));   // nullptr = off; lines without newline
 
 }  // namespace Input

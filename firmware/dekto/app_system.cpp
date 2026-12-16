@@ -13,6 +13,7 @@
 #include "buzzer.h"
 #include "power.h"
 #include "mascot.h"
+#include "net.h"
 #include "esp_heap_caps.h"
 #include <math.h>
 
@@ -36,7 +37,7 @@ constexpr int16_t STAGE_X = 4, STAGE_Y = 2, STAGE_W = 180, STAGE_H = 178 - MASCO
 constexpr int16_t TEXT_X = 188;
 constexpr int16_t LINE_P = 19, PART_GAP = 6;       // the credit, a gap, then the parts
 constexpr int16_t TEXT_TOP = 22;                    // page y of the name: block centred on 125
-enum : uint8_t { R_BATTERY, R_CHARGER, R_UPTIME, R_CPU, R_MEMORY, NROWS };
+enum : uint8_t { R_BATTERY, R_CHARGER, R_UPTIME, R_CPU, R_MEMORY, R_IP, NROWS };
 constexpr int16_t PAGE_H = HERO_H + NROWS * ui::ROW_H;
 constexpr int16_t MAX_OFF = PAGE_H - VIEW_H;
 constexpr int16_t STEP = 40;                       // px per detent
@@ -66,13 +67,16 @@ void value(uint8_t i, char* v, size_t n) {
       break;
     }
     case R_CPU:     snprintf(v, n, "%u MHz", (unsigned)getCpuFrequencyMhz()); break;
+    // Moved here from the Network screen: worth having for finding the
+    // Handheld on the router, not worth a place on the screen you join from.
+    case R_IP:      snprintf(v, n, "%s", Net::state() == Net::ONLINE ? Net::ip() : "Not connected"); break;
     default:
       snprintf(v, n, "%u KB free", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
       break;
   }
 }
 
-const char* const LABEL[NROWS] = { "Battery", "Charger", "Uptime", "Processor", "Memory" };
+const char* const LABEL[NROWS] = { "Battery", "Charger", "Uptime", "Processor", "Memory", "IP address" };
 
 void drawRow(uint8_t i, int16_t scroll) {
   value(i, shown[i], sizeof(shown[i]));
@@ -148,7 +152,10 @@ bool event(const Event& e) {
 }
 
 void tick(uint32_t now) {
-  if (scrolling(now)) { paint(now); return; }
+  // Scrolling, the animations' fast mode (it redraws the whole window, the
+  // mascot too, every frame); the frame at rest goes out at the usual pace.
+  if (scrolling(now)) { Display::animate(true); paint(now); return; }
+  Display::animate(false);
   if (owed) { from = 0; owed = false; paint(now); return; }
   // At rest: the mascot runs its own frames, inside the window.
   Mascot::setExploded(true, Power::percent(), Power::charging());

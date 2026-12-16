@@ -2,8 +2,8 @@
 //
 // Why not Adafruit_SharpMem: its refresh() always ships all 240 lines. That is
 // 12482 bytes at 2 MHz = 50 ms of SPI and ~165 mA every frame, whatever changed.
-// Here every draw call marks the rows it touched and flush() ships only those,
-// so a moving snake head costs ~20 lines (1 ms) instead of 240.
+// Draw calls mark candidate rows. With PSRAM, flush() compares them with
+// the last panel contents and transmits only rows whose pixels changed.
 #pragma once
 #include "config.h"
 
@@ -32,6 +32,22 @@ void setInverted(bool v);        // applied during transmit — costs nothing
 // checked at a faster clock on this panel; the OS itself stays at the default.
 void setSpiHz(uint32_t hz);
 uint32_t spiHz();
+// An animation is running: the CPU boosted, the panel at ANIM_SPI_HZ with
+// writes as often as ANIM_FLUSH_MS, the app ticked every ANIM_TICK_MS (the
+// OS asks animating()). One switch, not counted: on and off as often as it
+// likes. The Clock's ways in and slides and Weather's slide run under it
+// (2026-12-15).
+void animate(bool on);
+bool animating();
+// Settings > Performance: animations with the panel overclocked to
+// ANIM_SPI_HZ and frames capped at `frameMs` (0: no cap), or at the rated
+// LCD_SPI_HZ with the ordinary FLUSH_INTERVAL_MS cap. Applied at once if
+// an animation is running.
+void setAnimPerf(bool overclock, uint32_t frameMs);
+uint32_t animTickMs();             // the app's tick while one runs
+// Frame timing, for "AI FPS": every panel write since the last call, its
+// start, its SPI time and its rows, printed and cleared.
+void printStats();
 bool inverted();
 
 inline void markRows(int16_t y0, int16_t y1) {

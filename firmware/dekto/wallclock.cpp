@@ -1,6 +1,7 @@
 #include "wallclock.h"
 #include "net.h"
 #include <time.h>
+#include <Preferences.h>
 #include "esp_sntp.h"
 #include "esp_rtc_time.h"
 
@@ -14,9 +15,12 @@ constexpr uint32_t POLL_MS      = 2000;
 constexpr uint32_t SYNC_WAIT_MS = 30000;        // no reply by then: stop, try again later
 constexpr uint32_t SYNC_RETRY_MS = 60000;
 
-// RTC memory survives deep sleep but not a power cycle, which is exactly the
-// lifetime these want: a cold boot should not trust a clock nobody set.
-RTC_DATA_ATTR int32_t  rtcOffset   = 0;
+// The offset belongs to the home coordinates and survives a power cycle.
+struct HomeOffset { float lat, lon; int32_t seconds; };
+HomeOffset home{};
+bool offsetKnown = false, saved = false;
+int32_t rtcOffset = 0;
+// Only the UTC sync state lives in RTC memory.
 RTC_DATA_ATTR uint32_t rtcSyncedAt = 0;     // epoch of the last successful sync
 RTC_DATA_ATTR uint32_t rtcMagic    = 0;
 
@@ -40,7 +44,36 @@ void begin() {
 
 bool valid() { return rtcSyncedAt != 0 && nowUtc() > SANE_EPOCH; }
 
-void setUtcOffset(int32_t seconds) { rtcOffset = seconds; }
+bool localValid() { return valid() && offsetKnown; }
+
+void setHome(float lat, float lon) {
+  // A zero offset (e.g. winter in London) is a valid setting in its own right.
+  HomeOffset stored{};
+  Preferences p;
+  saved = false;
+  if (p.begin("clock", true)) {
+    saved = p.getBytes("home", &stored, sizeof(stored)) == sizeof(stored) &&
+            stored.lat == lat && stored.lon == lon &&
+            stored.seconds >= -43200 && stored.seconds <= 50400;
+    p.end();
+  }
+  const bool istanbul = lat == 41.0082f && lon == 28.9784f;
+  offsetKnown = saved || istanbul;
+  rtcOffset = saved ? stored.seconds : (istanbul ? 10800 : 0);
+  home = {lat, lon, rtcOffset};
+}
+
+void setUtcOffset(int32_t seconds) {
+  if (seconds < -43200 || seconds > 50400 || (saved && home.seconds == seconds)) return;
+  home.seconds = rtcOffset = seconds;
+  offsetKnown = true;
+  Preferences p;
+  saved = false;
+  if (p.begin("clock", false)) {
+    saved = p.putBytes("home", &home, sizeof(home)) == sizeof(home);
+    p.end();
+  }
+}
 int32_t utcOffset() { return rtcOffset; }
 
 void tick(uint32_t now) {
@@ -81,7 +114,7 @@ void tick(uint32_t now) {
 }
 
 uint16_t minuteOfDay() {
-  if (!valid()) return 0xFFFF;
+  if (!localValid()) return 0xFFFF;
   time_t t = nowUtc() + rtcOffset;
   struct tm g;
   gmtime_r(&t, &g);                 // offset already applied; gmtime avoids TZ entirely
@@ -89,7 +122,7 @@ uint16_t minuteOfDay() {
 }
 
 int32_t secondOfDay() {
-  if (!valid()) return -1;
+  if (!localValid()) return -1;
   time_t t = nowUtc() + rtcOffset;
   return (int32_t)(((t % 86400) + 86400) % 86400);
 }
@@ -107,7 +140,7 @@ const char* const MO[12] = { "Jan","Feb","Mar","Apr","May","Jun",
 }  // namespace
 
 void dateStr(char* out, size_t cap) {
-  if (!valid()) { if (cap) out[0] = 0; return; }
+  if (!localValid()) { if (cap) out[0] = 0; return; }
   time_t t = nowUtc() + rtcOffset;
   struct tm g;
   gmtime_r(&t, &g);
@@ -119,7 +152,7 @@ uint32_t epoch() { return valid() ? (uint32_t)nowUtc() : 0; }
 uint64_t monoMs() { return esp_rtc_get_time_us() / 1000; }
 
 void stampStr(uint32_t epoch, char* out, size_t cap) {
-  if (!epoch) { if (cap) out[0] = 0; return; }
+  if (!epoch || !offsetKnown) { if (cap) out[0] = 0; return; }
   time_t t = (time_t)epoch + rtcOffset;
   struct tm g;
   gmtime_r(&t, &g);

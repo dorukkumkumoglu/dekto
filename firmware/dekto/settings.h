@@ -35,3 +35,16 @@ extern uint8_t uiFont;             // gfx::setFont's index: 0 Allo, 1 Plex
 extern uint16_t alarmMinute;       // the daily alarm, local minute of the day (alarm.h)
 extern bool alarmOn;
 extern uint16_t timerSec;          // the Clock timer's last length, seconds (timer.h)
+
+// Settings > Performance (2026-12-16). How animations run: their frame cap,
+// the CPU clock while anything is busy (Power::boost), and whether the panel
+// is overclocked for them (ANIM_SPI_HZ). Without the overclock the panel stays
+// at its rated LCD_SPI_HZ, too slow for the frame cap to matter, so the cap
+// is not offered then.
+enum : uint8_t { FPS_60, FPS_30, FPS_UNLIMITED, FPS_COUNT };
+constexpr uint16_t PERF_CPU_MHZ[] = { 80, 160, 240 };
+constexpr uint8_t  PERF_CPU_COUNT = sizeof(PERF_CPU_MHZ) / sizeof(PERF_CPU_MHZ[0]);
+extern uint8_t perfFps;            // FPS_*
+extern uint8_t perfCpu;            // index into PERF_CPU_MHZ
+extern bool    perfPanelOc;        // the panel overclocked while animating
+uint32_t perfFrameMs();            // the frame cap perfFps stands for, ms (0: none)

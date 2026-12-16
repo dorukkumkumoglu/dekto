@@ -58,12 +58,39 @@ bool     owned = false;        // this screen is what turned the radio on
 uint32_t deadline = 0;
 char     shownAge[16] = "";
 uint32_t shownRev = 0;         // Wx publishes on its own schedule now
+uint32_t nextWork = 0;         // the once-a-second watch below; tick() runs faster for the slide
+
+// The wheel slides the next city in, as the Clock's pages do (2026-12-15):
+// the screen before and after, kept while it moves, given back on the way out.
+constexpr size_t SCREEN_BYTES = (size_t)SCREEN_H * (SCREEN_W / 8);
+uint8_t* shotA = nullptr;
+uint8_t* shotB = nullptr;
+bool     sliding = false;
+bool     slideBar = false;
+int8_t   slideDir = 1;
+uint32_t slideAt = 0;
+
+// The slide put down where it ends: the new screen as it is.
+void land() {
+  if (!sliding) return;
+  sliding = false;
+  Display::animate(false);
+  for (int16_t y = 0; y < SCREEN_H; y++) memcpy(Display::fb[y], shotB + y * (SCREEN_W / 8), SCREEN_W / 8);
+  Display::markRows(0, SCREEN_H - 1);
+}
+
+void slideFrame(uint32_t now) {
+  const uint32_t ms = now - slideAt;
+  if (ms >= ui::SLIDE_MS) { land(); return; }
+  ui::slideRows(shotA, shotB, slideDir, ui::slideX(ms, slideDir), slideBar);
+}
 
 const char* WD[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 
 // "Now" / "12m" / "3h" / "--". Short because it shares the top bar with a title.
 void ageText(char* out, size_t cap) {
-  if (busy)        { snprintf(out, cap, "Updating"); return; }
+  if (busy) { snprintf(out, cap, "%s", Net::state()==Net::ONLINE ? "Updating" : "Joining"); return; }
+  if (Net::state()!=Net::ONLINE && !Wx::have()) { snprintf(out, cap, "Offline"); return; }
   if (!Wx::have()) { snprintf(out, cap, "--"); return; }
   uint32_t a = Wx::ageSeconds();
   if (a == 0xFFFFFFFFu) snprintf(out, cap, "Saved");
@@ -75,14 +102,19 @@ void ageText(char* out, size_t cap) {
 void drawAge() {
   char v[16];
   ageText(v, sizeof(v));
+  if (!busy && Wx::have() && Net::state()!=Net::ONLINE) {
+    char age[16]; strlcpy(age,v,sizeof(age));
+    snprintf(v,sizeof(v),"Offline %.7s",age);
+  }
   if (!strcmp(v, shownAge)) return;
   strlcpy(shownAge, v, sizeof(shownAge));
-  ui::topBarRight(shownAge);
+  ui::topBar(Wx::cityName(Wx::city()), shownAge);
 }
 
 // The reading, in the large light numerals (gfx::textLight). The fonts have
 // no degree sign, so the ring is drawn, about as heavy as the figures' stems.
 constexpr int16_t RING_R = 7, RING_GAP = 5;
+constexpr int16_t NO_MINUS_DX = 4;
 void tempText(char* t, size_t n, int16_t c10) { snprintf(t, n, "%d", (int)lroundf(c10 / 10.0f)); }
 int16_t bigTempW(int16_t c10) {
   char t[8];
@@ -296,6 +328,8 @@ void drawCurrent() {
   int16_t c10 = Wx::tempC10(), inkL = bigTempInkL(c10);
   int16_t inkW = bigTempW(c10) - 1 - inkL;
   int16_t inkX = TEMP_CX - inkW / 2;
+  // Without a minus the figures sit NO_MINUS_DX right of centre (2026-12-15).
+  if (lroundf(c10 / 10.0f) >= 0) inkX += NO_MINUS_DX;
   const uint8_t c = Wx::cond();
   const int16_t minX = (c == Wx::DRIZZLE || c == Wx::RAIN || c == Wx::SHOWER) ? TEMP_L : TEMP_L_DRY;
   if (inkX < minX) inkX = minX;
@@ -333,7 +367,7 @@ void drawBody() {
   drawCurrent();
   drawStrip();
   if (!Wx::have()) {
-    gfx::textBCenter(SCREEN_W / 2, 110, busy ? "Getting forecast" : "No forecast yet",
+    gfx::textBCenter(SCREEN_W / 2, 110, Net::state()!=Net::ONLINE ? Net::offlineMessage() : busy ? "Getting forecast" : "No forecast yet",
                      2, gfx::BLACK);
   }
 }
@@ -341,28 +375,30 @@ void drawBody() {
 // Only ever called when the data is actually stale. Everything else draws from
 // the cache and leaves the radio alone.
 void startRefresh() {
-  if (busy) return;
+  if (busy || Net::needsSetup()) return;
   busy = true;
   deadline = millis() + GIVE_UP_MS;
   if (Net::state() != Net::ONLINE) {
-    owned = !Net::radioUp();
-    Net::joinBest();
+    owned = owned || !Net::radioUp();
+    if (Net::access()==Net::DISCONNECTED) Net::joinBest();
   }
 }
 
 void enter() {
   gfx::clear(gfx::WHITE);
   shownAge[0] = 0;
-  ui::topBar(Wx::cityName(Wx::city()));
-  drawBody();
-  drawAge();
-  ui::keys("Refresh", "Back", "Desktop");
-  shownRev = Wx::revision();
   if (Wx::fetching()) busy=true;
   else if (!Wx::fresh()) startRefresh();
+  drawBody();
+  drawAge();
+  ui::keys(Net::needsSetup() ? "Network" : "Refresh", "Back", "Desktop");
+  shownRev = Wx::revision();
 }
 
 void leave() {
+  if (sliding) { sliding = false; Display::animate(false); }
+  free(shotA); free(shotB);
+  shotA = shotB = nullptr;
   busy = false;
   // Ours to drop only if ours to begin with.
   if (owned && Net::state() != Net::ONLINE) Net::radioOff();
@@ -370,8 +406,10 @@ void leave() {
 }
 
 bool event(const Event& e) {
+  if (e.type != EV_ENC) land();
   if (e.type == EV_SELECT) {
-    if (!busy) { Wx::requestRefresh(); startRefresh(); drawAge(); Buzzer::sfx(SFX_SELECT); }
+    if (Net::needsSetup()) { OS::open(&app_wifi); return true; }
+    if (!busy) { Wx::requestRefresh(); startRefresh(); if (!Wx::have()) drawBody(); drawAge(); Buzzer::sfx(SFX_SELECT); }
     return true;
   }
   if (e.type == EV_ENC) {
@@ -379,15 +417,31 @@ bool event(const Event& e) {
     // last reading is on screen before the radio is even consulted.
     uint8_t c = Wx::cityCount();
     uint8_t n = (uint8_t)((Wx::city() + (e.v > 0 ? 1 : c - 1)) % c);
-    Wx::setCity(n);
     Buzzer::sfx(SFX_TICK);
+    land();
+    if (!shotA) shotA = (uint8_t*)malloc(SCREEN_BYTES);
+    if (!shotB) shotB = (uint8_t*)malloc(SCREEN_BYTES);
+    if (shotA && shotB) ui::takeScreen(shotA);
+    Wx::setCity(n);
     enter();                    // redraws the whole screen under the new title
+    if (!shotA || !shotB) return true;
+    // Then the new city slides in over the old, from the side the wheel turned.
+    ui::takeScreen(shotB);
+    slideBar = ui::bothBarred(shotA, shotB);
+    slideDir = e.v > 0 ? 1 : -1;
+    slideAt = millis();
+    sliding = true;
+    Display::animate(true);
+    slideFrame(slideAt);
     return true;
   }
   return false;
 }
 
 void tick(uint32_t now) {
+  if (sliding) { slideFrame(now); return; }
+  if ((int32_t)(now - nextWork) < 0) return;
+  nextWork = now + 1000;
   // Wx::tick() in the OS loop owns the fetch now, so this screen watches for a
   // publication instead of driving one. That also means a refresh that lands
   // while you are on another screen is already drawn when you come back.
@@ -408,7 +462,7 @@ void tick(uint32_t now) {
     return;
   }
 
-  if ((int32_t)(now - deadline) >= 0) {          // no network, or it never came
+  if (Net::needsSetup() || Net::state()==Net::FAILED || (int32_t)(now - deadline) >= 0) {          // no network, or it never came
     busy = false;
     if (owned) { Net::radioOff(); owned = false; }
     Buzzer::sfx(SFX_DENY, CAT_ALERT);
@@ -421,4 +475,5 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_weather = { "Weather", iconWeather, enter, leave, event, tick, 1000 };
+// 30 ms for the slide; the rest of tick() keeps to once a second.
+const App app_weather = { "Weather", iconWeather, enter, leave, event, tick, 30 };

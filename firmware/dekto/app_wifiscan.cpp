@@ -46,13 +46,24 @@ uint32_t marqAt = 0;
 char pendSsid[Net::SSID_CAP];
 char pendPass[Net::PASS_CAP];
 
-// The list is the scan plus three standing rows: one for a network that does
-// not advertise its name, one to do all of it from a phone instead (the setup
-// hotspot, app_keysetup.cpp), and one to look again.
+// Forgetting asks first, in place: the held row opens with Forget and Cancel
+// over switches 1 and 2, the way Notes asks before a delete. askSsid is the
+// network being asked about; askLine is its name as the open row shows it.
+ui::RowAsk ask;
+bool asking = false;
+char askSsid[Net::SSID_CAP];
+char askLine[Net::SSID_CAP + 4];
+
+// The list is the scan between three standing rows: first, doing all of it
+// from a phone instead (the setup hotspot, app_keysetup.cpp); after the scan,
+// one for a network that does not advertise its name and one to look again.
+constexpr uint8_t FIRST_AP = 1;                // the scan starts under the hotspot row
 uint8_t rowCount()   { return (uint8_t)(Net::apCount() + 3); }
-uint8_t iOther()     { return (uint8_t)Net::apCount(); }
-uint8_t iPhone()     { return (uint8_t)(Net::apCount() + 1); }
-uint8_t iRescan()    { return (uint8_t)(Net::apCount() + 2); }
+uint8_t iPhone()     { return 0; }
+uint8_t iOther()     { return (uint8_t)(Net::apCount() + FIRST_AP); }
+uint8_t iRescan()    { return (uint8_t)(Net::apCount() + FIRST_AP + 1); }
+bool    isAp(uint8_t idx) { return idx >= FIRST_AP && idx < FIRST_AP + Net::apCount(); }
+const Net::Ap& apAt(uint8_t idx) { return Net::ap((uint8_t)(idx - FIRST_AP)); }
 
 void drawCount() {
   char v[12];
@@ -71,7 +82,7 @@ void drawRow(uint8_t idx, int16_t y) {
   } else if (idx == iRescan()) {
     ui::rowText(PAD_X + 18, y, "Look again");
   } else {
-    const Net::Ap& a = Net::ap(idx);
+    const Net::Ap& a = apAt(idx);
     // From the known-network bullet's column to just short of the padlock,
     // at the row size. Drawn whole, then the margins either side are cleared,
     // so a long name is cut at the edges (and the highlighted one scrolls).
@@ -83,7 +94,7 @@ void drawRow(uint8_t idx, int16_t y) {
     gfx::fillRect(0, y, NAME_X, ui::ROW_H, gfx::WHITE);
     gfx::fillRect(NAME_X + NAME_W, y, SCREEN_W - NAME_X - NAME_W, ui::ROW_H, gfx::WHITE);
 
-    // A tick is the network you are on (always first); a bullet means the
+    // A tick is the network you are on (always the first network); a bullet means the
     // passphrase is already held, so switch 1 joins straight away. Without
     // them there is no way to tell which row is current or which will ask you
     // to type.
@@ -133,7 +144,7 @@ void drawJoin() {
 // next. "Could not connect" would send you back to retype a passphrase that was
 // right all along.
 void drawDone() {
-  if (Net::state() == Net::ONLINE) { ui::alert("Connected", Net::ip(), "OK"); return; }
+  if (Net::state() == Net::ONLINE) { ui::alert("Connected", Net::ssid(), "OK"); return; }
   switch (Net::failure()) {
     case Net::FAIL_PASSWORD:  ui::alert("Wrong password", "Check it and try again.", "OK"); break;
     case Net::FAIL_NOT_FOUND: ui::alert("Not found", "2.4 GHz networks only", "OK"); break;
@@ -161,6 +172,31 @@ void drawView() {
   }
 }
 
+// The name on the open row, cut with ".." when it would run off the panel.
+void openForget(uint8_t sel) {
+  strlcpy(askSsid, apAt(sel).ssid, sizeof(askSsid));
+  strlcpy(askLine, askSsid, sizeof(askLine));
+  const int16_t room = SCREEN_W - 2 * PAD_X;
+  if (ui::rowTextW(askLine) > room) {
+    size_t n = strlen(askLine);
+    do { askLine[--n] = 0; } while (n && ui::rowTextW(askLine) + ui::rowTextW("..") > room);
+    strlcat(askLine, "..", sizeof(askLine));
+  }
+  asking = true;
+  list.stop();
+  ui::keys("Forget", "Cancel", "Desktop");
+  ask.open(askLine, "Forget", list);
+}
+
+void forget() {
+  // Forgetting the network you are on also leaves it: staying joined to one
+  // whose passphrase was just thrown away would not survive the next wake,
+  // so it should not survive this.
+  bool current = Net::connectedTo(askSsid);
+  Net::forget(askSsid);
+  if (current) Net::disconnect();
+}
+
 void startJoin() {
   view = V_JOIN;
   Net::connect(pendSsid, pendPass);
@@ -180,6 +216,8 @@ void enter() {
   // Otherwise it starts on the list: a "Joining" view left behind by Home,
   // or by sleep, used to greet the next visit with a join nobody asked for.
   if (stage == S_NONE) { view = V_LIST; deferred = D_NONE; }
+  asking = false;
+  ask.shut();
   // Opening the chooser is asking for WiFi, so the switch comes on with it.
   if (!Net::enabled()) Net::setEnabled(true);
   // The user is at the wheel now. An auto-join finishing under them, on a
@@ -246,7 +284,7 @@ void activate() {
     return;
   }
 
-  const Net::Ap& a = Net::ap(sel);
+  const Net::Ap& a = apAt(sel);
   // The one you are on: say so, rather than drop it and join it again.
   if (Net::connectedTo(a.ssid)) { Buzzer::sfx(SFX_SELECT); view = V_DONE; drawView(); return; }
   strlcpy(pendSsid, a.ssid, sizeof(pendSsid));
@@ -270,6 +308,27 @@ bool event(const Event& e) {
     return e.type != EV_HOME;
   }
   if (Net::scanning()) return e.type != EV_HOME && e.type != EV_BACK;
+  if (ask.closing && ask.up()) return e.type != EV_HOME;   // still shrinking back
+  if (asking) {
+    switch (e.type) {
+      case EV_SELECT:
+        forget();
+        Buzzer::sfx(SFX_BACK);
+        asking = false;
+        ask.shut();
+        gfx::clear(gfx::WHITE);
+        drawView();
+        return true;
+      case EV_BACK:
+      case EV_ENC:                       // turning away from it keeps it, as in Notes
+        Buzzer::sfx(SFX_BACK);
+        asking = false;
+        ask.close();                     // shrinks back; tick repaints the list
+        return true;
+      default:
+        return e.type != EV_HOME;        // home still goes home
+    }
+  }
 
   switch (e.type) {
     case EV_ENC:
@@ -286,15 +345,9 @@ bool event(const Event& e) {
     // show you which networks are saved in the first place.
     case EV_SELECT_LONG: {
       uint8_t sel = list.sel;
-      if (sel < Net::apCount() && Net::ap(sel).known) {
-        // Forgetting the network you are on also leaves it: staying joined to
-        // one whose passphrase was just thrown away would not survive the next
-        // wake, so it should not survive this.
-        bool current = Net::connectedTo(Net::ap(sel).ssid);
-        Net::forget(Net::ap(sel).ssid);
-        if (current) Net::disconnect();
-        Buzzer::sfx(SFX_BACK);
-        list.refresh(sel);
+      if (isAp(sel) && apAt(sel).known) {
+        Buzzer::sfx(SFX_SELECT);
+        openForget(sel);
       } else {
         Buzzer::sfx(SFX_DENY);
       }
@@ -310,8 +363,8 @@ bool event(const Event& e) {
 void marquee(uint32_t now) {
   uint8_t sel = list.sel;
   if (sel != marqSel) { marqSel = sel; marqOff = 0; marqAt = now; return; }
-  if (sel >= Net::apCount() || list.moving(now)) { marqAt = now; return; }
-  int16_t tw = ui::rowTextW(Net::ap(sel).ssid);
+  if (!isAp(sel) || list.moving(now)) { marqAt = now; return; }
+  int16_t tw = ui::rowTextW(apAt(sel).ssid);
   if (tw <= NAME_W) return;
   int32_t t = (int32_t)(now - marqAt) - (int32_t)MARQ_PAUSE;
   int16_t off = t <= 0 ? 0 : (int16_t)((uint32_t)t * MARQ_PX_PER_S / 1000);
@@ -320,6 +373,10 @@ void marquee(uint32_t now) {
 }
 
 void tick(uint32_t now) {
+  if (ask.up()) {
+    if (ask.tick(list, now)) { gfx::clear(gfx::WHITE); drawView(); }
+    return;
+  }
   if (view == V_LIST && !Net::scanning()) { list.tick(now); marquee(now); }
   if (now - slowAt < 400) return;
   slowAt = now;
@@ -348,8 +405,10 @@ void tick(uint32_t now) {
     if (++dots > 3) dots = 0;
     drawScanning();
   } else if (lastScan) {
+    // On the first network found (the one you are on, if any), with the
+    // hotspot row showing just above it.
     list.setCount(rowCount());
-    list.select(0);
+    list.select(Net::apCount() ? FIRST_AP : 0);
     drawView();
   }
   lastScan = scan;
@@ -357,4 +416,6 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_wifiscan = { "Networks", iconWiFi, enter, leave, event, tick, 15 };
+// Keep the connection attempt alive while a temporary alert is up.
+const App app_wifiscan = { "Networks", iconWiFi, enter, leave, event, tick, 15,
+                           [](){ list.stop(); }, drawView };

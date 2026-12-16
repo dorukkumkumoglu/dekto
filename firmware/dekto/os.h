@@ -19,6 +19,9 @@ struct App {
   bool      (*event)(const Event& e);    // true = consumed, kernel keeps out
   void      (*tick)(uint32_t now);       // every `period` ms; null for none
   uint16_t    period;
+  // Optional pair for a temporary alert. Normal exit still calls leave.
+  void      (*suspend)() = nullptr;
+  void      (*resume)() = nullptr;
 };
 
 namespace OS {
@@ -31,6 +34,10 @@ void back();
 void home();
 // Opens `a` over the current screen even when the stack is full: the alarm.
 void interrupt(const App* a);
+// Opens the Assistant already listening, for a hold of 1 that is still down:
+// its release sends the question, as holding 1 on the desktop does.
+void listen();
 uint8_t depth();
+bool returningFrom(const App* child);  // only true during enter after Back
 
 }  // namespace OS

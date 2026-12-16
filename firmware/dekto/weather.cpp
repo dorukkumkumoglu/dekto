@@ -12,11 +12,11 @@
 namespace Wx {
 namespace {
 
-constexpr uint32_t MAGIC = 0x57583201;
+constexpr uint32_t MAGIC = 0x57583202;
 
 struct Cache {
   uint32_t magic;
-  uint32_t at;              // epoch of the fetch; 0 = never
+  uint64_t at;              // RTC milliseconds + 1, including sleep. Zero means empty.
   int16_t  tempC10;
   int16_t  windK10;
   uint8_t  cond;
@@ -55,12 +55,19 @@ uint32_t rev=1;
 // or refusing got request after request for as long as the device was awake.
 // A success, a press of Refresh or a change of city clears it.
 constexpr uint32_t RETRY_MIN_MS=30000, RETRY_MAX_MS=600000;
-uint32_t retryWait=0, retryAt=0;       // 0 wait: not backing off
+// Keep the home offset refresh independent of a failed forecast elsewhere.
+struct Retry { uint32_t wait, at; };
+Retry retry[CITY_MAX] = {};
+void postpone(uint8_t i) {
+  Retry& r=retry[i];
+  r.wait=!r.wait ? RETRY_MIN_MS : r.wait>RETRY_MAX_MS/2 ? RETRY_MAX_MS : 2*r.wait;
+  r.at=millis()+r.wait;
+}
 // Refresh was pressed: what is cached counts as stale until a fetch has been
 // tried. A flag, not a zeroed timestamp: zeroing it made have() false, so a
 // refresh that failed took the forecast it could not replace off the screen.
-bool forceStale=false;
-bool backingOff() { return retryWait && (int32_t)(millis()-retryAt)<0; }
+bool forceStale=false, forceHome=false;
+bool backingOff(uint8_t i) { return retry[i].wait && (int32_t)(millis()-retry[i].at)<0; }
 uint8_t currentCity() { return cfg.city<places.count?cfg.city:0; }
 
 void saveList() {
@@ -149,6 +156,7 @@ void begin() {
     places.magic = PLACES_MAGIC;
     for (const Place& d : DEFAULTS) places.p[places.count++] = d;
   }
+  Clock::setHome(places.p[0].lat, places.p[0].lon);
   for (uint8_t i=0;i<CITY_MAX;++i) {
     places.p[i].name[NAME_CAP-1] = 0;
     bool same = i < places.count && cacheLat[i] == places.p[i].lat && cacheLon[i] == places.p[i].lon;
@@ -193,35 +201,39 @@ CityResult removeCity(const char* name) {
   if (places.count == 1) return CITY_LAST;
   uint8_t cur = currentCity();
   for (uint8_t i = (uint8_t)at; i + 1 < places.count; ++i) {
-    places.p[i] = places.p[i+1]; cache[i] = cache[i+1];
+    places.p[i] = places.p[i+1]; cache[i] = cache[i+1]; retry[i] = retry[i+1];
     cacheLat[i] = cacheLat[i+1]; cacheLon[i] = cacheLon[i+1];
     memcpy(shown[i], shown[i+1], NAME_CAP);
   }
   --places.count;
+  if (at == 0) {
+    Clock::setHome(places.p[0].lat, places.p[0].lon);
+    forceHome = true;
+  }
   memset(&places.p[places.count], 0, sizeof(Place));
   // The selection stays on the same city, or the one that slid into its place.
   if (cur > at || cur >= places.count) cur = cur > 0 ? cur - 1 : 0;
   if (cur != cfg.city) { cfg.city = cur; settingsMarkDirty(); }
-  ++listGen; ++rev; retryWait = 0; forceStale = false;
+  ++listGen; ++rev; retry[places.count] = {}; forceStale = false;
   saveList();
   return CITY_OK;
 }
 uint8_t city() { return currentCity(); }
 void setCity(uint8_t i) {
   if (i>=places.count || i==currentCity()) return;
-  cfg.city=i; settingsMarkDirty(); ++rev; retryWait=0; forceStale=false;
+  cfg.city=i; settingsMarkDirty(); ++rev; retry[i]={}; forceStale=false;
 }
 bool fetching() { return fetchActive; }
-void requestRefresh() { forceStale=true; ++rev; retryWait=0; }
+void requestRefresh() { forceStale=true; ++rev; retry[currentCity()]={}; }
 uint32_t revision() { return rev; }
 
 bool     have()  { return c_().at != 0; }
-uint32_t ageSeconds() {
-  const Cache& k=c_();
-  if (!k.at || !Clock::valid()) return 0xFFFFFFFFu;
-  uint32_t n = (uint32_t)time(nullptr);
-  return n > k.at ? n - k.at : 0;
+static uint32_t ageOf(const Cache& k) {
+  uint64_t now = Clock::monoMs() + 1;
+  if (!k.at || now < k.at) return UINT32_MAX;
+  return (uint32_t)((now - k.at) / 1000);
 }
+uint32_t ageSeconds() { return ageOf(c_()); }
 bool fresh() { return !forceStale && ageSeconds() <= MAX_AGE_S; }
 
 int16_t    tempC10() { return c_().tempC10; }
@@ -269,7 +281,7 @@ static bool fetchBlocking(Cache& c, float lat, float lon) {
 
   // The offset arrives with the forecast, so the clock follows the location
   // without a timezone database on the device.
-  if (numAfter(s, "\"utc_offset_seconds\":", f)) { pendingOffset=(int32_t)f; pendingOffsetValid=true; }
+  if (numAfter(s, "\"utc_offset_seconds\":", f) && f >= -43200 && f <= 50400 && f == truncf(f)) { pendingOffset=(int32_t)f; pendingOffsetValid=true; }
 
   // "current_units" does not contain the literal "current":{ so this finds the
   // real section and every lookup below is scoped inside it.
@@ -320,13 +332,13 @@ static void fetchWorker(void*) {
 }
 bool fetchFor(uint8_t i) {
   if (fetchActive) return true; // Re-entering the app adopts its pending fetch.
-  if (Net::state()!=Net::ONLINE || backingOff()) return false;
+  if (Net::state()!=Net::ONLINE || backingOff(i)) return false;
   fetchCity=i;
   fetchLat=places.p[fetchCity].lat; fetchLon=places.p[fetchCity].lon; fetchGen=listGen;
   pending={}; pending.magic=MAGIC; pendingOffsetValid=false;
   fetchDone.store(false); fetchActive=true;
   if (xTaskCreate(fetchWorker,"weather",8192,nullptr,1,nullptr)!=pdPASS) {
-    fetchActive=false; return false;
+    postpone(i); fetchActive=false; return false;
   }
   return true;
 }
@@ -334,19 +346,23 @@ bool fetch() { return fetchFor(currentCity()); }
 bool pollFetch(bool& ok) {
   if (!fetchActive || !fetchDone.load(std::memory_order_acquire)) return false;
   ok=fetchOK;
-  if (ok && fetchGen!=listGen) {
+  // The offset can be usable even if a forecast field was missing.
+  if (fetchGen == listGen && fetchCity == 0 && pendingOffsetValid) {
+    Clock::setUtcOffset(pendingOffset);
+    forceHome = false;
+  }
+  if (fetchGen!=listGen) {
     // The list changed under the fetch: its slot may hold another city now.
   } else if (ok) {
-    pending.at=Clock::valid() ? (uint32_t)time(nullptr) : 1;
+    pending.at=Clock::monoMs()+1;
     cache[fetchCity]=pending;
-    // The only source of local time on the device, and only from home.
-    if (pendingOffsetValid && fetchCity==0) Clock::setUtcOffset(pendingOffset);
-    retryWait=0;
+    if (fetchCity == 0) forceHome = false;
+    retry[fetchCity]={};
   } else {
-    retryWait=!retryWait?RETRY_MIN_MS:retryWait*2>RETRY_MAX_MS?RETRY_MAX_MS:retryWait*2;
-    retryAt=millis()+retryWait;
+    postpone(fetchCity);
   }
-  fetchActive=false; forceStale=false; ++rev;
+  if (fetchGen==listGen && fetchCity==currentCity()) forceStale=false;
+  fetchActive=false; ++rev;
   return true;
 }
 
@@ -357,9 +373,9 @@ void tick(uint32_t) {
   bool ok=false;
   if (fetchActive) { pollFetch(ok); return; }
   if (Net::state()!=Net::ONLINE) return;
-  if (!fresh()) fetch();
-  // Home sets the clock, so it is fetched once even while another city is shown.
-  else if (!cache[0].at && currentCity()!=0) fetchFor(0);
+  if (!fresh() && fetch()) return;
+  // Recheck the home offset even while viewing another city.
+  if (forceHome || (currentCity()!=0 && ageOf(cache[0]) > MAX_AGE_S)) fetchFor(0);
 }
 
 }  // namespace Wx

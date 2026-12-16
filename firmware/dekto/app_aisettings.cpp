@@ -66,7 +66,7 @@ void drawRow(uint8_t idx, int16_t y) {
       ui::row(y, "API key", Assistant::keyStatusWord(shownKey), false, false);
       break;
     case R_REMOVE: ui::row(y, "Remove API key", "", false, false); break;
-    case R_SETUP:  ui::row(y, "Hotspot API setup", "", false, false); break;
+    case R_SETUP:  ui::rowMore(y, "Hotspot API setup", "", false); break;
     default:       ui::row(y, "Reset to defaults", "", false, false); break;
   }
 }
@@ -76,7 +76,7 @@ uint8_t selRow() { return rows[list.sel < nrows ? list.sel : 0]; }
 // Rebuilds the rows and keeps the selection on the same row, or, when that
 // row has gone (the key was just removed), on the one that took its place.
 void paintList() {
-  uint8_t was = nrows ? selRow() : R_MODEL;
+  uint8_t was = nrows ? selRow() : (uint8_t)R_MODEL;
   buildRows();
   list.setCount(nrows);
   uint8_t at = (uint8_t)(nrows - 1);

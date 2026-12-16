@@ -87,6 +87,7 @@ constexpr char INSTRUCTIONS[] =
     "or removes one, one call per city, up to 10 cities in all; set_alarm sets the one daily "
     "alarm to a 24-hour time, or turns it off; set_timer starts or cancels the countdown timer; "
     "add_reminder sets a reminder that rings at a time, and remove_reminder removes one; "
+    "set_volume makes the device louder or quieter, sets a level, or mutes and unmutes it; "
     "open_app opens an app, a Settings screen or a Settings row on the device when the user "
     "asks to open, show or go to it. Being reminded at a time or in some time is add_reminder, "
     "not save_note. For all of these, write no reply; the device confirms. "

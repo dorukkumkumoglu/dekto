@@ -18,6 +18,10 @@ struct Rect { int16_t x, y, w, h; };
 // shadow under it, in the same place as the home screen's. `right` is optional and set in the same weight, for a score
 // or a state word. Content starts at CONTENT_Y.
 void topBar(const char* title, const char* right = nullptr);
+// While on, topBar, topBarRight and keys only set their words, straight on
+// what is there: no white behind them and no rule (an open note's squared
+// page, 2026-12-16).
+void bareChrome(bool on);
 void topBarRight(const char* right);          // repaint just that half
 void topBarLeft(const char* left);            // a short word at the left, the time say; repaints it
 // The bar's rule and shadow alone, for a screen that fills the bar itself
@@ -27,6 +31,8 @@ void topBarLeft(const char* left);            // a short word at the left, the t
 constexpr int16_t BAR_RULE_Y = TOPBAR_H - 2;
 constexpr int16_t BAR_TEXT_Y = TOPBAR_TEXT_Y;
 void barRule();
+// Just the shadow under the rule: dithered, or solid over a highlighted row.
+void barShadow(bool dark);
 
 void battery(int16_t x, int16_t y);           // 30x14 pip, home screen only
 constexpr int16_t BELL_W = 15, BELL_H = 17;
@@ -49,10 +55,11 @@ void fitName(int16_t x, int16_t y, int16_t w, const char* name, uint8_t fg, bool
 // is no lock in a 5x7 ASCII table and a '#' would mean nothing.
 void padlock(int16_t x, int16_t y);
 
-// 24x14 radio pip, home screen only. Sits beside the battery and reads the
+// 30x14 radio pip (WIFI_W), home screen only. Sits beside the battery and reads the
 // radio state for itself, the way battery() reads the gauge. `phase` is a
 // free-running counter the caller bumps; it drives the sweep shown while the
 // radio is scanning or joining and is ignored the rest of the time.
+constexpr int16_t WIFI_W = 30;
 void wifi(int16_t x, int16_t y, uint8_t phase = 0);
 
 void button(int16_t x, int16_t y, int16_t w, int16_t h, const char* label,
@@ -66,9 +73,9 @@ void button(int16_t x, int16_t y, int16_t w, int16_t h, const char* label,
 void keys(const char* one, const char* two, const char* three,
           const char* hold1 = nullptr);
 // The same labels for a screen drawn edge to edge (the desk): no band is
-// cleared and there is no box; each label and arrow has a 1 px white outline
+// cleared and there is no box; each label and arrow has a 2 px white outline
 // so it reads over the art.
-void keyTags(const char* one, const char* two, const char* three);
+void keyTags(const char* one, const char* two, const char* three, const char* hint = nullptr);
 // Where key `i`'s tag (0..2) for `label` starts, its white outline included:
 // a long one is pulled left of its column to clear the bezel.
 int16_t keyTagLeft(uint8_t i, const char* label);
@@ -94,6 +101,12 @@ void rowText(int16_t x, int16_t y, const char* s);
 int16_t rowTextW(const char* s);
 void row(int16_t y, const char* label, const char* value, bool selected, bool editing);
 void rowCheck(int16_t y, const char* label, bool on, bool selected);   // label + onOff()
+// A row that opens a screen of its own: a right-pointing arrow at its end in
+// place of a value, with `value` (may be empty) set just left of it.
+void rowMore(int16_t y, const char* label, const char* value, bool selected);
+// A row that cannot be chosen just now: its ink broken up by a 50% screen,
+// as System 6 dims a menu item. Call after drawing the row.
+void rowDim(int16_t y);
 // The end of every list row, for screens that draw their own content: inverts
 // the band if selected, then rules it off with a full-width 2 px line.
 constexpr int16_t RULE_H = 2;
@@ -149,7 +162,7 @@ struct List {
   bool move(int16_t d);           // false at an end (nothing moved)
   void select(uint8_t idx);       // jump, no motion (a fresh list)
   void changed(int8_t dir);       // sel's value changed: roll it in
-  void toggled();                 // sel's check box flipped: pop it
+  void toggled();                 // sel's check box flipped: pop it, and the band with it
   void paint();                   // the whole window, as things stand now
   void refresh(uint8_t idx);      // one row's content changed: redraw it
   void tick(uint32_t now);
@@ -158,15 +171,18 @@ struct List {
 
   // Motion, as offsets from where things will come to rest.
   float    bandOff = 0, scrollOff = 0;
-  uint32_t bandAt = 0, scrollAt = 0, fxAt = 0;
+  uint32_t bandAt = 0, scrollAt = 0, fxAt = 0, popAt = 0;
+  bool     popping = false;       // the band's pop on a click that changed something
   uint8_t  fxIdx = 0xFF, fxKind = 0;
   int8_t   fxDir = 0;
   int8_t   dir = 1;               // the last move: +1 down the list, -1 up
   int16_t  shownTop = 0, shownBot = 0;   // the band as last drawn
   bool     settling = false;      // a frame at rest is still owed
+  bool     animOn = false;        // this list holds Display::animate on (tick)
   void     bandSpan(uint32_t now, int16_t& top, int16_t& bot) const;
   int16_t  scrollNow(uint32_t now) const;
   void     paintSpan(int16_t a, int16_t b, uint32_t now);
+  int16_t  popGrow(uint32_t now) const;   // px the band reaches out each end, popping
 };
 
 // Asking before something is undone, in place in a list (Notes' Delete, AI's
@@ -175,7 +191,10 @@ struct List {
 // Cancel as buttons over switches 1 and 2. close() shrinks it back. The screen
 // puts up the matching key bar itself.
 struct RowAsk {
-  static constexpr uint32_t MS = 200;         // growing, and shrinking back
+  static constexpr uint32_t MS = 200;         // shrinking back
+  // Growing (2026-12-16): the row opens a little past its size and settles;
+  // its buttons do not move, they come into view as it opens.
+  static constexpr uint32_t OPEN_MS = 230;
   const char* line = "";                      // the open row's own text (kept, not copied)
   const char* yes = "";                       // the button over switch 1
   uint32_t at = 0;
@@ -191,6 +210,25 @@ struct RowAsk {
   // Animates. True once it has shrunk all the way: the screen repaints its list.
   bool tick(const List& l, uint32_t now);
 };
+
+// The page slide (2026-12-15; the Clock's pages first, then Weather's
+// cities): the new page comes in from the side the wheel turned, the old one
+// a screen's width ahead of it, ease-out with one overshoot and back, over
+// SLIDE_MS. A caller keeps both screens whole (SCREEN_H * SCREEN_W/8 bytes
+// each, as takeScreen copies them) and, each frame, puts slideRows at
+// slideX's offset. It runs under Display::animate(true).
+constexpr uint32_t SLIDE_MS = 420;
+void takeScreen(uint8_t* to);
+// Both screens have the top bar's rule (a solid black row): it can stay put.
+bool bothBarred(const uint8_t* a, const uint8_t* b);
+// Where the new page is, `ms` in: px from home, on the `dir` side (+1: it
+// comes in from the right).
+int16_t slideX(uint32_t ms, int8_t dir);
+// The frame: each row the two screens side by side, white past both ends,
+// the screen a byte-shifted window on them. With `keepBar` the rule and its
+// shadow rows are the new screen's, unmoved. A row solid black on both
+// screens (a rule edge to edge) never moves.
+void slideRows(const uint8_t* from, const uint8_t* to, int8_t dir, int16_t x, bool keepBar);
 
 // The Finder's zoom-rects. Six XOR outlines expanding from one rect to the
 // other; XOR means whatever was underneath comes back exactly.

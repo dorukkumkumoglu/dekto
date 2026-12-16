@@ -66,10 +66,13 @@ constexpr int16_t KEYS_SLIM = KEYS_Y - 5;            // the band when there is n
 constexpr int16_t KEY_COL  = SCREEN_W / 4;
 
 // ---------------------------------------------------------------- buzzer
-// PKLCS1212E2400-R1 resonates at 2400 Hz. Swap to 4000 for the PUI SMTB-1240-S-R
+// PKLCS1212E2400-R1 is rated at 2400 Hz; in this case it peaks at 2550 Hz,
+// measured with the device's own mic on 2026-12-13 (AI SOUND, two fine sweeps,
+// -3 dB from about 2400 to 2700 Hz). Swap to 4000 for the PUI SMTB-1240-S-R
 // substitute — melodies are auto-transposed by whole octaves onto this number, so
-// this one constant is the entire port. See README.md "Substitutions".
-constexpr uint16_t BUZZ_RESONANCE_HZ = 2400;
+// this one constant is most of the port; the measured RESPONSE table in
+// buzzer.cpp is the rest. See README.md "Substitutions".
+constexpr uint16_t BUZZ_RESONANCE_HZ = 2550;
 #define BUZZ_DIFFERENTIAL 1   // 0 = drive P only, hold N low (fallback if the matrix trick misbehaves)
 
 // ---------------------------------------------------------------- weather
@@ -84,6 +87,15 @@ constexpr float WX_LON = 28.9784f;
 constexpr uint32_t CPU_MHZ            = 80;    // 240 MHz buys nothing here, and 80 is WiFi's floor
 constexpr uint32_t BOOST_MHZ          = 240;   // while something needs it: Power::boost()
 constexpr uint32_t FLUSH_INTERVAL_MS  = 25;    // coalesce dirty rows, cap panel writes at 40 Hz
+// While an animation runs (Display::animate): the panel's clock, the cap on
+// its writes and the app's tick, all raised for the frame rate, with the CPU
+// at BOOST_MHZ. Measured 2026-12-15 with tools/fps_probe.py. Frames are
+// capped at ~60 fps (16 ms): past that nothing looks smoother, the CPU only
+// works harder, and VCOM, flipped once a frame, would pass the panel's 60 Hz
+// (at 8 ms the settings lists ran at ~110 fps).
+constexpr uint32_t ANIM_SPI_HZ        = 8000000;
+constexpr uint32_t ANIM_FLUSH_MS      = 16;
+constexpr uint32_t ANIM_TICK_MS       = 16;
 constexpr uint32_t VCOM_INTERVAL_MS   = 500;   // panel needs VCOM inversion at 1-60 Hz
 constexpr uint32_t INPUT_POLL_MS      = 4;
 constexpr uint32_t LONG_PRESS_MS      = 600;

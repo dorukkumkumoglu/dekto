@@ -101,6 +101,27 @@ void        remember(const char* ssid, const char* pass);
 void        forget(const char* ssid);
 bool        isSaved(const char* ssid);
 uint8_t     savedCount();
+
+// The same decision for every screen needing a connection. A live radio
+// alone is not a connection, and a deliberate refresh may request a join.
+enum Access : uint8_t { AVAILABLE, ACCESS_DISABLED, UNCONFIGURED, JOINING, DISCONNECTED };
+inline Access access() {
+  State s = state();
+  if (s == ONLINE) return AVAILABLE;
+  if (!enabled()) return ACCESS_DISABLED;
+  if (s == CONNECTING || s == SCANNING) return JOINING;
+  return savedCount() ? DISCONNECTED : UNCONFIGURED;
+}
+inline bool needsSetup() { Access a = access(); return a == ACCESS_DISABLED || a == UNCONFIGURED; }
+inline const char* offlineMessage() {
+  switch (access()) {
+    case ACCESS_DISABLED: return "WiFi is off";
+    case UNCONFIGURED: return "Set up WiFi";
+    case JOINING: return "Joining WiFi...";
+    case DISCONNECTED: return "Could not connect";
+    default: return "";
+  }
+}
 const char* savedSsid(uint8_t i);   // most recently used first; "" past the end
 
 // Rejoining without being asked. Deep sleep reboots the chip, so "at power on"

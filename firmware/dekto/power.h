@@ -26,6 +26,9 @@ void suppress(bool v);
 // needs its boost(false). Only the CPU changes: APB stays at 80 MHz across
 // 80/160/240, so SPI, LEDC, I2S, UART and the timers do not notice.
 void boost(bool v);
+// The clock boost() runs at: Settings > Performance's CPU clock (BOOST_MHZ
+// until 2026-12-16). Applied at once if a claim is held.
+void setBoostMhz(uint32_t mhz);
 
 void sleepNow();               // blank the panel, EXT1 wake on switch 3
 // First line of setup(). After an EXT1 wake, returns only if switch 3 is still

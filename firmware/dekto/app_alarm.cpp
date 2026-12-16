@@ -125,12 +125,15 @@ void paintRemind() {
   uint32_t at = Remind::ringAt(), now = Clock::epoch();
   Remind::timeStr(at, Clock::utcOffset(), hm, sizeof(hm));
   Remind::dayStr(at, now, Clock::utcOffset(), day, sizeof(day));
-  if (!strcmp(day, "Today")) snprintf(when, sizeof(when), "Set for %s", hm);
+  if (!Clock::localValid()) snprintf(when, sizeof(when), "Local time unavailable");
+  else if (!strcmp(day, "Today")) snprintf(when, sizeof(when), "Set for %s", hm);
   else snprintf(when, sizeof(when), "Set for %s %s", day, hm);
   gfx::textCenter(SCREEN_W / 2, y + (lines ? lines - 1 : 0) * pitch + ink + under, when, 2, gfx::BLACK);
 }
 
+bool saveFailed = false;
 void enter() {
+  saveFailed = false;
   up = true;
   if (kind == K_TIMER)       Timer::started();
   else if (kind == K_REMIND) Remind::started();
@@ -154,28 +157,36 @@ void enter() {
 
 void leave() { Buzzer::stop(); up = false; }
 
-void stopIt() {
+bool saved(bool ok) {
+  if (!ok) {
+    saveFailed = true;
+    ui::topBar("Save failed. Try again");
+    Buzzer::sfx(SFX_DENY, CAT_ALERT);
+  }
+  return ok;
+}
+
+bool stopIt() {
   Buzzer::stop();
-  if (kind == K_REMIND)     Remind::stop();
+  if (kind == K_REMIND)     return saved(Remind::stop());
   else if (kind == K_ALARM) Alarm::stop();
-  // The timer went back to idle when it started ringing.
+  return true;   // the timer went back to idle when it started ringing
 }
 
 bool event(const Event& e) {
   switch (e.type) {
     case EV_SELECT:
-      stopIt();
-      back();
+      if (stopIt()) back();
       return true;
     case EV_BACK:
       Buzzer::stop();
       if (kind == K_TIMER)       Timer::extend(Timer::MORE_S);
-      else if (kind == K_REMIND) Remind::snooze();
+      else if (kind == K_REMIND) { if (!saved(Remind::snooze())) return true; }
       else                       Alarm::snooze();
       back();
       return true;
     case EV_HOME:
-      stopIt();
+      if (!stopIt()) return true;
       return false;               // the kernel takes it home
     default:
       return true;                // the wheel and the rest do nothing here
@@ -183,10 +194,11 @@ bool event(const Event& e) {
 }
 
 void tick(uint32_t now) {
+  if (saveFailed) return;  // quiet, allow retry or idle sleep with original still in flash
   Input::markActivity();          // never idle to sleep with it going
   if (now - startedAt >= Alarm::RING_S * 1000UL) {
     Buzzer::stop();
-    if (kind == K_REMIND)     Remind::snooze(false);
+    if (kind == K_REMIND)     { if (!saved(Remind::snooze(false))) return; }
     else if (kind == K_ALARM) Alarm::snooze(false);
     back();
     return;

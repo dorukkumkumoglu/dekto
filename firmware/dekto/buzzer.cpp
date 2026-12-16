@@ -3,6 +3,7 @@
 #include "soc/gpio_sig_map.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
+#include <math.h>
 #include <mutex>
 
 namespace Buzzer {
@@ -25,24 +26,78 @@ constexpr uint8_t  RES = 10;
 // a clean 6 dB with no change in timbre at all. Duty then only has to cover
 // the gaps, and can stay in the range where the wave is still a square.
 //
-// Two of the steps sit at 1/3 duty on purpose. A square of duty 1/n has no nth
-// harmonic — sin(3*pi/3) is zero — so 33% has *no third harmonic* where 50%
-// carries a strong one. It is about 1 dB quieter than 50% and purer, which is
-// the opposite of the direction volume normally moves timbre.
+// Four levels, each one you can hear from the next. There used to be six,
+// but 33% and 50% duty are only about 1 dB apart (the curve is flat there),
+// so Low and Medium, and Loud and Full, sounded the same. Against Loud the
+// four sit at about -14, -11, -6 and 0 dB.
 //
 // Only level 1 goes narrow enough to thin out. It is there because the range
-// would otherwise stop at -7 dB, and it is documented rather than hidden: this
+// would otherwise stop at -11 dB, and it is documented rather than hidden: this
 // is the floor of what the part can do cleanly, not a tuning choice.
 struct Drive { uint16_t duty; bool diff; };
 static const Drive DRIVE[VOL_MAX + 1] = {
   {   0, false },   // 0  Off
   { 128, false },   // 1  Faint    12.5% — the one step that thins
   { 205, false },   // 2  Quiet    20%
-  { 341, false },   // 3  Low      33%   no third harmonic
-  { 512, false },   // 4  Medium   50%
-  { 341, true  },   // 5  Loud     33%   no third harmonic, doubled swing
-  { 512, true  },   // 6  Full     50%   doubled swing
+  { 512, false },   // 3  Medium   50%
+  { 512, true  },   // 4  Loud     50%   doubled swing
 };
+
+// How loud this piezo, in this case, is at each frequency: the fundamental
+// heard by the device's own mic at a fixed drive, in dB re the peak.
+// Measured 2026-12-13 (AI SOUND, tools/sound_sweep.py): 1200-4800 Hz is the
+// mean of two 25 Hz sweeps, which agreed to 0.5 dB; the ends come from the
+// sixth-octave sweep. Below about 1.2 kHz what you hear is the third
+// harmonic, not this, so trims there are clamped and mean little.
+struct Resp { uint16_t hz; float db; };
+static const Resp RESPONSE[] = {
+  {   800, -47.8f }, {   898, -44.9f }, {  1008, -42.7f }, {  1131, -42.6f },
+  {  1200, -38.0f }, {  1300, -33.7f }, {  1400, -31.2f }, {  1500, -27.2f },
+  {  1600, -24.7f }, {  1700, -22.1f }, {  1800, -20.0f }, {  1900, -17.9f },
+  {  2000, -15.2f }, {  2100, -12.4f }, {  2200,  -9.7f }, {  2300,  -6.2f },
+  {  2400,  -3.1f }, {  2450,  -1.8f }, {  2500,  -0.6f }, {  2550,   0.0f },
+  {  2600,  -0.5f }, {  2650,  -1.7f }, {  2700,  -2.8f }, {  2800,  -4.9f },
+  {  2900,  -8.1f }, {  3000, -11.0f }, {  3100, -13.8f }, {  3200, -15.7f },
+  {  3300, -17.7f }, {  3400, -19.2f }, {  3500, -21.8f }, {  3600, -24.7f },
+  {  3700, -26.3f }, {  3800, -24.9f }, {  3900, -23.6f }, {  4000, -24.7f },
+  {  4100, -25.4f }, {  4200, -25.4f }, {  4300, -23.4f }, {  4400, -21.5f },
+  {  4500, -19.0f }, {  4600, -18.3f }, {  4700, -16.8f }, {  4800, -17.0f },
+  {  5080, -14.6f }, {  5702, -16.6f }, {  6400, -20.3f }, {  7184, -21.0f },
+  {  8063, -18.4f }, {  9051, -26.5f },
+};
+
+// Interpolated in log frequency; flat past either end.
+static float response(uint16_t hz) {
+  constexpr size_t N = sizeof(RESPONSE) / sizeof(RESPONSE[0]);
+  if (hz <= RESPONSE[0].hz) return RESPONSE[0].db;
+  if (hz >= RESPONSE[N - 1].hz) return RESPONSE[N - 1].db;
+  size_t i = 1;
+  while (RESPONSE[i].hz < hz) i++;
+  const Resp& a = RESPONSE[i - 1];
+  const Resp& b = RESPONSE[i];
+  float t = logf((float)hz / a.hz) / logf((float)b.hz / a.hz);
+  return a.db + (b.db - a.db) * t;
+}
+
+// A phrase is evened out note by note: each note's drive is trimmed by how
+// far its frequency's response sits from the phrase's mean, so a tune whose
+// middle note lands on the peak no longer jumps out of it. The trim moves
+// the fundamental along sin(pi*duty), switching to differential above 0 dB
+// (the 50% single-ended drive), between a floor and the loudest drive there
+// is. Loud is left at full drive: there it could only cut, which measured as
+// 7 dB off a phrase's loudest note and left Loud about 4 dB over Medium, and
+// Loud is for being heard. A single note, the clicks, and the alarm are never
+// trimmed either.
+constexpr float TRIM_MAX = 12.0f;        // dB either way: the response past that is harmonics, not notes
+constexpr float GAIN_MIN = -20.0f;       // dB re 50% single-ended: a 3.2% pulse
+constexpr float DIFF_DB  = 6.02f;        // differential doubles the swing
+#if BUZZ_DIFFERENTIAL
+constexpr float GAIN_MAX = DIFF_DB;
+#else
+constexpr float GAIN_MAX = 0.0f;
+#endif
+static float phraseRef = 0;              // the mean response of the phrase playing
+static bool  phraseEven = false;         // its notes are being trimmed
 
 static bool          on = true;
 static uint8_t       vol = VOL_MAX;
@@ -64,6 +119,9 @@ static bool clickActive = false;
 static uint8_t activeUiId = SFX_TICK;
 static int64_t clickEndUs = 0, clickReadyUs = 0;
 constexpr int64_t CLICK_US = 6000;
+// The wheel's click. It was res/2 when res was 2400; it stays at 1200 with the
+// measured 2550, because at 1275 its 2nd harmonic would sit on the peak.
+constexpr uint16_t TICK_HZ = 1200;
 constexpr int64_t CLICK_GAP_US = 18000;
 
 static inline bool audible(uint8_t cat) {
@@ -75,7 +133,9 @@ static inline uint8_t level() { return loud ? VOL_MAX : vol; }
 // is the same GPIO-matrix route begin() sets up, re-pointed — so if the matrix
 // trick ever misbehaves, BUZZ_DIFFERENTIAL 0 still disables the whole thing and
 // the volume table simply loses its top 6 dB rather than breaking.
+static bool diffNow = false;
 static void setDifferential(bool want) {
+  diffNow = want;
 #if BUZZ_DIFFERENTIAL
   if (want) {
     esp_rom_gpio_connect_out_signal((gpio_num_t)PIN_BUZZ_N,
@@ -89,7 +149,15 @@ static void setDifferential(bool want) {
 #endif
 }
 
-static void output(uint16_t hz) {
+// The level's drive in dB re 50% single-ended.
+static float levelGain(uint8_t l) {
+  if (!l) return GAIN_MIN;
+  float g = 20.0f * log10f(sinf((float)M_PI * DRIVE[l].duty / (1 << RES)));
+  return DRIVE[l].diff ? g + DIFF_DB : g;
+}
+
+// A note at the level's own drive, or trimmed by `trim` dB (see RESPONSE).
+static void output(uint16_t hz, float trim = 0) {
   if (!ready) return;
   if (hz == 0 || level() == 0) {
     ledcWrite(PIN_BUZZ_P, 0);
@@ -97,8 +165,28 @@ static void output(uint16_t hz) {
     return;
   }
   ledcChangeFrequency(PIN_BUZZ_P, hz, RES);
-  ledcWrite(PIN_BUZZ_P, DRIVE[level()].duty);
+  bool diff = DRIVE[level()].diff;
+  uint16_t duty = DRIVE[level()].duty;
+  if (trim != 0) {
+    float g = levelGain(level()) + trim;
+    if (g < GAIN_MIN) g = GAIN_MIN;
+    if (g > GAIN_MAX) g = GAIN_MAX;
+    diff = g > 0.0f;
+    float a = powf(10.0f, (diff ? g - DIFF_DB : g) / 20.0f);
+    if (a > 1.0f) a = 1.0f;
+    duty = (uint16_t)lroundf(asinf(a) / (float)M_PI * (1 << RES));
+    if (duty < 1) duty = 1;
+  }
+  if (diff != diffNow) setDifferential(diff);
+  ledcWrite(PIN_BUZZ_P, duty);
   sounding = true;
+}
+
+// The trim for one note of the phrase playing.
+static float trimFor(uint16_t hz) {
+  if (!phraseEven || !hz) return 0;
+  float t = phraseRef - response(hz);
+  return t > TRIM_MAX ? TRIM_MAX : t < -TRIM_MAX ? -TRIM_MAX : t;
 }
 
 static void cancelClick() {
@@ -145,7 +233,7 @@ bool enabled() {
   AudioLock lock(audioMutex); return on; }
 const char* volumeName(uint8_t l) {
   static const char* N[VOL_MAX + 1] = {
-    "Off", "Faint", "Quiet", "Low", "Medium", "Loud", "Full" };
+    "Off", "Faint", "Quiet", "Medium", "Loud" };
   return N[l > VOL_MAX ? VOL_MAX : l];
 }
 
@@ -167,8 +255,10 @@ void stop() {
   cancelClick();
   seq = nullptr;
   seqLen = seqIdx = 0;
+  phraseEven = false;
   output(0);
-  if (loud) { loud = false; setDifferential(DRIVE[vol].diff); }
+  if (loud) loud = false;
+  if (diffNow != DRIVE[vol].diff) setDifferential(DRIVE[vol].diff);
 }
 
 void tone(uint16_t hz, uint16_t ms, uint8_t cat) {
@@ -214,6 +304,7 @@ static uint16_t shifted(uint16_t hz, int8_t k) {
   return (uint16_t)f;
 }
 
+static void prepare(const Note* s, uint8_t n, int8_t k);
 void play(const Note* s, uint8_t n, uint8_t cat, int8_t oct) {
   AudioLock lock(audioMutex);
   if (!audible(cat) || !n) return;
@@ -226,9 +317,29 @@ void play(const Note* s, uint8_t n, uint8_t cat, int8_t oct) {
   int8_t k = (int8_t)(shiftFor(s, n) + oct);
   if (k >  6) k =  6;
   if (k < -6) k = -6;
-  seqShift = k;
-  output(shifted(s[0].hz, seqShift));
+  prepare(s, n, k);
+  output(shifted(s[0].hz, seqShift), trimFor(shifted(s[0].hz, seqShift)));
   noteEnd = millis() + s[0].ms;
+}
+
+// Sets the phrase's shift and its evening-out (see RESPONSE).
+static void prepare(const Note* s, uint8_t n, int8_t k) {
+  seqShift = k;
+  // The phrase's mean response, over the notes that sound, in dB. One
+  // pitch (however many notes) has nothing to even out.
+  float sum = 0;
+  uint8_t cnt = 0;
+  uint16_t first = 0;
+  bool varied = false;
+  for (uint8_t i = 0; i < n; i++) {
+    uint16_t f = shifted(s[i].hz, k);
+    if (!f) continue;
+    if (!first) first = f; else if (f != first) varied = true;
+    sum += response(f);
+    cnt++;
+  }
+  phraseEven = varied && !loud && vol < VOL_MAX;
+  phraseRef = cnt ? sum / cnt : 0;
 }
 
 void tick(uint32_t now) {
@@ -239,7 +350,8 @@ void tick(uint32_t now) {
 
   if (!seq) { output(0); return; }
   if (++seqIdx >= seqLen) { stop(); return; }
-  output(shifted(seq[seqIdx].hz, seqShift));
+  uint16_t f = shifted(seq[seqIdx].hz, seqShift);
+  output(f, trimFor(f));
   noteEnd = now + seq[seqIdx].ms;
 }
 
@@ -257,9 +369,11 @@ void tick(uint32_t now) {
 // a semitone drop reads as wrong, a slow fall reads as final.
 //
 // **A note far from resonance is a quiet note.** The mean lands near res, so
-// the outer notes of a wide phrase are audibly softer than the middle. Chime's
-// game-over exploits it — a fall away from resonance fades as it descends —
-// and the Soft pack is nothing but this effect applied to all eight sounds.
+// the outer notes of a wide phrase would be 10-28 dB softer than the middle.
+// Since 2026-12-13 play() evens that out from the measured RESPONSE (above),
+// so a phrase's notes come out within a few dB of each other at Faint to
+// Medium (Loud plays at full drive, uneven). The Soft pack still sits off resonance as a whole: evening keeps a
+// phrase's mean, so it stays quiet, just even.
 //
 // **Butted notes slur.** The sequencer changes frequency without gating the
 // output, so two adjacent notes are one continuous sound with a step in it.
@@ -270,7 +384,8 @@ void tick(uint32_t now) {
 // pitch of two different sounds is not preserved. Classic's back was written a
 // fourth under its select and came out an octave over it, because the two
 // landed on opposite sides of the centring threshold (res/sqrt(2), 1697 Hz at
-// 2400) and took a different number of octaves. Where two single-note sounds
+// 2400 then, 1803 Hz at the measured 2550 now) and took a different number of
+// octaves. Where two single-note sounds
 // are meant to be heard against each other, keep them inside one octave.
 
 namespace {
@@ -388,8 +503,9 @@ void sfx(uint8_t id, uint8_t cat) {
     }
     cancelClick();
     seq = nullptr;
+    phraseEven = false;
     output(0);
-    if (loud) { loud = false; setDifferential(DRIVE[vol].diff); }   // a click cuts the alarm off at its own level
+    if (loud) loud = false;                  // a click cuts the alarm off at its own level
     activeUiId = id;
     // UI pitches are literal, deliberately below resonance. App melodies
     // retain each pack's normal octave placement through play().
@@ -397,7 +513,7 @@ void sfx(uint8_t id, uint8_t cat) {
     const int64_t duration = id == SFX_TICK ? CLICK_US : (int64_t)n.ms * 1000;
     clickEndUs = now + duration;
     clickActive = true;
-    output(id == SFX_TICK ? BUZZ_RESONANCE_HZ / 2 : n.hz);
+    output(id == SFX_TICK ? TICK_HZ : n.hz);
     if (esp_timer_start_once(clickTimer, duration) != ESP_OK) {
       clickActive = false;
       output(0);
@@ -405,6 +521,35 @@ void sfx(uint8_t id, uint8_t cat) {
     return;
   }
   play(p.s[id].n, p.s[id].len, category, p.oct);
+}
+
+static const Note* dbgSeq = nullptr;
+static uint8_t dbgLen = 0;
+uint8_t debugPhrase(uint8_t pack, uint8_t id) {
+  AudioLock lock(audioMutex);
+  if (pack >= NPACKS || id >= SFX_COUNT) return 0;
+  stop();
+  const Pack& p = PACKS[pack];
+  dbgSeq = p.s[id].n;
+  dbgLen = p.s[id].len;
+  int8_t k = (int8_t)(shiftFor(dbgSeq, dbgLen) + p.oct);
+  if (k >  6) k =  6;
+  if (k < -6) k = -6;
+  prepare(dbgSeq, dbgLen, k);
+  return dbgLen;
+}
+uint16_t debugHold(uint8_t i, bool even) {
+  AudioLock lock(audioMutex);
+  if (!dbgSeq || i >= dbgLen) return 0;
+  uint16_t f = shifted(dbgSeq[i].hz, seqShift);
+  if (!f) { output(0); return 0; }
+  output(f, even ? trimFor(f) : 0);
+  return f;
+}
+float debugTrim(uint8_t i) {
+  AudioLock lock(audioMutex);
+  if (!dbgSeq || i >= dbgLen) return 0;
+  return trimFor(shifted(dbgSeq[i].hz, seqShift));
 }
 
 }  // namespace Buzzer

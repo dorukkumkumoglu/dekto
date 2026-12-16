@@ -1,7 +1,9 @@
 // app_settings.cpp — a System control panel with the panel taken away. Wheel
 // walks the rows, switch 1 toggles or enters a value; in a value the wheel
-// changes it and switch 1 commits. Network, AI, Sound, the mic test and About
-// each have enough in them to be their own screen, one level deeper.
+// changes it and switch 1 commits. Network, AI, Sound, Performance, the mic
+// test and About each have enough in them to be their own screen, one level
+// deeper, and say so with an arrow at the row's end, their value just left
+// of it (2026-12-16).
 #include "apps.h"
 #include "gfx.h"
 #include "ui.h"
@@ -17,8 +19,8 @@
 namespace {
 
 // The mic test is a check, not a setting: it sits low, after Clear high scores.
-enum : uint8_t { R_NETWORK, R_AI, R_SOUND, R_FONT, R_INVERT, R_WHEEL, R_SLEEP, R_SCORES, R_MIC, R_ABOUT, NROWS };
-static_assert(+R_FONT == +SettingsRow::FONT && +R_INVERT == +SettingsRow::INVERT && +R_WHEEL == +SettingsRow::WHEEL &&
+enum : uint8_t { R_NETWORK, R_AI, R_SOUND, R_PERF, R_FONT, R_INVERT, R_WHEEL, R_SLEEP, R_SCORES, R_MIC, R_ABOUT, NROWS };
+static_assert(+R_PERF == +SettingsRow::PERF && +R_FONT == +SettingsRow::FONT && +R_INVERT == +SettingsRow::INVERT && +R_WHEEL == +SettingsRow::WHEEL &&
               +R_SLEEP == +SettingsRow::SLEEP && +R_SCORES == +SettingsRow::SCORES && +R_ABOUT == +SettingsRow::ABOUT,
               "apps.h's SettingsRow follows the rows");
 uint8_t focusRow = 0xFF;          // settingsFocus(): where the next visit starts
@@ -31,6 +33,7 @@ bool    editing = false;
 constexpr uint8_t VISIBLE = 5;           // down to the key bar, which keeps its own band
 static_assert(CONTENT_Y + VISIBLE * ui::ROW_H <= KEYS_SLIM, "rows run into the key bar");
 ui::List list;
+ui::RowAsk ask;
 
 void sleepText(char* out, size_t n) {
   if (cfg.idleSec == 0)      snprintf(out, n, "Never");
@@ -41,12 +44,13 @@ void sleepText(char* out, size_t n) {
 void drawRow(uint8_t i, int16_t y) {
   char v[24];
   switch (i) {
-    case R_NETWORK: ui::row(y, "Network", Net::statusWord(), false, false); break;
-    case R_AI:      ui::row(y, "AI", Assistant::model(), false, false); break;
-    case R_MIC:     ui::row(y, "Microphone test", "", false, false); break;
+    case R_NETWORK: ui::rowMore(y, "Network", Net::statusWord(), false); break;
+    case R_AI:      ui::rowMore(y, "AI", Assistant::model(), false); break;
+    case R_MIC:     ui::rowMore(y, "Microphone test", "", false); break;
     case R_SOUND:
-      ui::row(y, "Sound", cfg.sound ? Buzzer::volumeName(cfg.volume) : "Off", false, false);
+      ui::rowMore(y, "Sound", cfg.sound ? Buzzer::volumeName(cfg.volume) : "Off", false);
       break;
+    case R_PERF:    ui::rowMore(y, "Performance", "", false); break;
     case R_FONT:   ui::row(y, "Font", gfx::fontName(uiFont), false, false); break;
     case R_INVERT: ui::rowCheck(y, "Invert screen", cfg.invert, false); break;
     case R_WHEEL:  ui::rowCheck(y, "Reverse wheel", cfg.encInvert, false); break;
@@ -60,7 +64,7 @@ void drawRow(uint8_t i, int16_t y) {
     default:
       // The battery is what people open About for, so it is on the row.
       snprintf(v, sizeof(v), "%u%%", (unsigned)Power::percent());
-      ui::row(y, "About This Dekto", v, false, false);
+      ui::rowMore(y, "About This Dekto", v, false);
       break;
   }
 }
@@ -75,7 +79,10 @@ void paintAll() {
   ui::keys("Select", "Back", "Desktop");
 }
 
+// The way in (the rows coming in one after another) is the OS's: it plays
+// it for Settings and for each of its own screens (os.cpp, reveal).
 void enter() {
+  ask.shut();
   editing = false;
   list.visible = VISIBLE;
   list.row = drawRow;
@@ -84,7 +91,10 @@ void enter() {
   paintAll();
 }
 
-void tick(uint32_t now) { list.tick(now); }
+void tick(uint32_t now) {
+  if (!ask.up()) list.tick(now);
+  else if (ask.tick(list, now)) paintAll();
+}
 
 void leave() { settingsSaveNow(); }
 
@@ -102,6 +112,23 @@ bool adjustSleep(int8_t d) {
 }
 
 bool event(const Event& e) {
+  if (ask.up()) {
+    if (e.type == EV_HOME) return false;
+    if (ask.closing) return true;
+    if (e.type == EV_SELECT) {
+      cfg.hsSnake = cfg.hsBreakout = 0;
+      cfg.reservedSimon = 0;
+      cfg.hsTetris = 0;
+      settingsMarkDirty();
+      Buzzer::sfx(SFX_SELECT);
+      ask.shut();
+      paintAll();
+    } else if (e.type == EV_BACK || e.type == EV_ENC) {
+      ask.close();
+      Buzzer::sfx(SFX_BACK);
+    }
+    return true;
+  }
   switch (e.type) {
     case EV_ENC:
       if (editing) {
@@ -123,6 +150,9 @@ bool event(const Event& e) {
           return true;
         case R_SOUND:
           OS::open(&app_soundset);      // its own screen, one level deeper
+          return true;
+        case R_PERF:
+          OS::open(&app_perfset);
           return true;
         case R_MIC:
           OS::open(&app_sound);
@@ -151,14 +181,13 @@ bool event(const Event& e) {
           editing = !editing;
           break;
         case R_SCORES:
-          cfg.hsSnake = cfg.hsBreakout = 0;  // retired games; the fields keep the layout
-          cfg.reservedSimon = 0;
-          cfg.hsTetris = 0;
-          Buzzer::sfx(SFX_BACK);
-          break;
+          list.stop();
+          ui::keys("Clear", "Cancel", "Desktop");
+          ask.open("Clear high scores?", "Clear", list);
+          return true;
       }
       settingsMarkDirty();
-      if (list.sel != R_SCORES) Buzzer::sfx(SFX_SELECT);
+      Buzzer::sfx(SFX_SELECT);
       list.refresh(list.sel);
       return true;
 

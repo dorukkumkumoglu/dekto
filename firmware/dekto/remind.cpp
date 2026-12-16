@@ -29,16 +29,17 @@ Store st = {};
 Item  ring = {};                  // the one ringing, out of the list
 bool  ringing = false;
 
-bool save() {
+bool commit(const Store& next) {
   Preferences p;
   if (!p.begin("remind", false)) return false;
-  bool ok = p.putBytes("list", &st, sizeof(st)) == sizeof(st);
+  bool ok = p.putBytes("list", &next, sizeof(next)) == sizeof(next);
   p.end();
+  if (ok) st = next;
   return ok;
 }
 
 // Into the list at its place by time; false when full.
-bool insert(const Item& it) {
+bool insert(Store& st, const Item& it) {
   if (st.count >= MAX) return false;
   uint8_t i = st.count;
   while (i > 0 && st.items[i - 1].at > it.at) { st.items[i] = st.items[i - 1]; i--; }
@@ -77,6 +78,7 @@ int32_t dayOf(int64_t local) { return (int32_t)((local - (((local % 86400) + 864
 }  // namespace
 
 void begin() {
+  ringing = false;
   st = {};
   st.magic = MAGIC;
   Preferences p;
@@ -96,7 +98,8 @@ const char* text(uint8_t i) { return i < st.count ? st.items[i].text : ""; }
 
 Result add(const char* in, uint32_t when) {
   uint32_t now = Clock::epoch();
-  if (!now) return NO_CLOCK;
+  if (!now || !Clock::localValid()) return NO_CLOCK;
+  if (ringing) return STORAGE;
   char t[Notes::TEXT_MAX + 1];
   size_t n = Notes::clean(in, t, sizeof(t));
   if (!n) return EMPTY;
@@ -113,16 +116,22 @@ Result add(const char* in, uint32_t when) {
   Item it = {};
   it.at = it.first = when;
   strlcpy(it.text, t, sizeof(it.text));
-  if (!insert(it)) return FULL;
-  return save() ? OK : STORAGE;
+  Store next = st;
+  if (!insert(next, it)) return FULL;
+  return commit(next) ? OK : STORAGE;
+}
+
+static void erase(Store& list, uint8_t i) {
+  for (uint8_t j = i; j + 1 < list.count; j++) list.items[j] = list.items[j + 1];
+  list.items[--list.count] = {};
 }
 
 Result remove(uint8_t i) {
   if (i >= st.count) return MISSING;
-  for (uint8_t j = i; j + 1 < st.count; j++) st.items[j] = st.items[j + 1];
-  st.count--;
-  st.items[st.count] = {};
-  return save() ? OK : STORAGE;
+  if (ringing) return STORAGE;
+  Store next = st;
+  erase(next, i);
+  return commit(next) ? OK : STORAGE;
 }
 
 const char* why(Result r) {
@@ -187,24 +196,33 @@ void started() {
   if (!st.count) return;
   ring = st.items[0];
   ringing = true;
-  remove(0);
+  // Keep the original in flash until Done or Snooze commits. A power
+  // loss while ringing must not silently lose the reminder.
+  erase(st, 0);
 }
 
 const char* ringText() { return ringing ? ring.text : ""; }
 uint32_t    ringAt()   { return ringing ? ring.first : 0; }
 
-void snooze(bool byHand) {
-  if (!ringing) return;
-  ringing = false;
+bool snooze(bool byHand) {
+  if (!ringing) return false;
   uint32_t now = Clock::epoch();
-  if (!now) return;
-  ring.snoozes = byHand ? 0 : (uint8_t)(ring.snoozes + 1);
-  if (!byHand && ring.snoozes > AUTO_SNOOZES) return;   // unanswered three times: let go
-  ring.at = now + SNOOZE_S;
-  if (insert(ring)) save();
+  if (!now) return false;
+  Item later = ring;
+  later.snoozes = byHand ? 0 : (uint8_t)(ring.snoozes + 1);
+  if (later.snoozes > AUTO_SNOOZES) return stop();
+  later.at = now + SNOOZE_S;
+  Store next = st;
+  if (!insert(next, later) || !commit(next)) return false;
+  ringing = false;
+  return true;
 }
 
-void stop() { ringing = false; }
+bool stop() {
+  if (ringing && !commit(st)) return false;
+  ringing = false;
+  return true;
+}
 
 int32_t secondsLeft() {
   uint32_t now = Clock::epoch();

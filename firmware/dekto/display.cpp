@@ -1,5 +1,6 @@
 #include "display.h"
 #include "input.h"
+#include "power.h"
 #include <SPI.h>
 #ifdef ESP_PLATFORM
 #include "driver/gpio.h"
@@ -29,9 +30,36 @@ static bool     inverted_ = false;
 static uint32_t lastWrite = 0;
 static uint32_t lastFlush = 0;
 
+// Logical pixels last sent to the panel. If PSRAM is unavailable, fall
+// back to the original dirty rows without using the internal heap.
+using Row = uint8_t[STRIDE];
+static Row* sent = nullptr;
+static uint32_t known[DIRTY_WORDS];
+
 static uint32_t sclkHz = LCD_SPI_HZ;
 
 void setSpiHz(uint32_t hz) { sclkHz = hz ? hz : LCD_SPI_HZ; }
+static uint32_t flushMs = FLUSH_INTERVAL_MS;
+static bool animOn = false;
+static bool animOc = true;
+static uint32_t animMs = ANIM_FLUSH_MS;
+static void applyAnim() {
+  sclkHz = animOn && animOc ? ANIM_SPI_HZ : LCD_SPI_HZ;
+  flushMs = animOn && animOc ? animMs : FLUSH_INTERVAL_MS;
+}
+void animate(bool on) {
+  if (on == animOn) return;
+  animOn = on;
+  Power::boost(on);
+  applyAnim();
+}
+void setAnimPerf(bool overclock, uint32_t frameMs) {
+  animOc = overclock;
+  animMs = frameMs;
+  applyAnim();
+}
+uint32_t animTickMs() { return animOc ? animMs : FLUSH_INTERVAL_MS; }
+bool animating() { return animOn; }
 uint32_t spiHz() { return sclkHz; }
 
 static inline SPISettings spiCfg() {
@@ -99,6 +127,13 @@ __attribute__((constructor(101))) static void blankAtPowerOn() {
 #endif
 
 void begin() {
+  if (!sent) {
+#ifdef ESP_PLATFORM
+    sent = static_cast<Row*>(ps_malloc(sizeof(fb)));
+#else
+    sent = static_cast<Row*>(malloc(sizeof(fb)));
+#endif
+  }
   pinMode(PIN_LCD_CS, OUTPUT);
   digitalWrite(PIN_LCD_CS, LOW);
   // Default SPI pins are D8/D9/D10 — those are the switches. MISO is -1: the
@@ -113,6 +148,7 @@ void begin() {
 void setInverted(bool v) {
   if (v == inverted_) return;
   inverted_ = v;
+  memset(known, 0, sizeof(known));
   markAll();
 }
 bool inverted() { return inverted_; }
@@ -120,9 +156,31 @@ bool inverted() { return inverted_; }
 void clearPanel() {
   vcom ^= CMD_VCOM;
   sendCmd(CMD_CLEAR);
+  memset(known, 0, sizeof(known));
   memset(fb, 0xFF, sizeof(fb));
   memset(dirtyBits, 0, sizeof(dirtyBits));
   lastWrite = millis();
+}
+
+// The last STAT_N panel writes, for printStats().
+constexpr uint8_t STAT_N = 96;
+struct Stat { uint32_t at, us; uint16_t lines; uint32_t hz; };
+static Stat stats[STAT_N];
+static uint16_t statCount = 0;
+
+void printStats() {
+  const uint16_t n = statCount < STAT_N ? statCount : STAT_N;
+  Serial.printf("FPS frames=%u kept=%u\n", statCount, n);
+  const uint16_t first = statCount < STAT_N ? 0 : statCount % STAT_N;
+  uint32_t prev = 0;
+  for (uint16_t k = 0; k < n; k++) {
+    const Stat& s = stats[(first + k) % STAT_N];
+    Serial.printf("F %lu %lu %u %lu %lu\n", (unsigned long)s.at, (unsigned long)s.us, s.lines,
+                  (unsigned long)(k ? s.at - prev : 0), (unsigned long)s.hz);
+    prev = s.at;
+  }
+  Serial.println("FPS END");
+  statCount = 0;
 }
 
 void flushNow() {
@@ -135,12 +193,16 @@ void flushNow() {
       uint8_t b = __builtin_ctz(bits);
       bits &= bits - 1;
       uint16_t y = (uint16_t)((w << 5) + b);
-      if (y < SCREEN_H) lines[count++] = (uint8_t)y;    // last word is partial
+      if (y >= SCREEN_H) continue;
+      if (sent && (known[w] & (1u << b)) && !memcmp(sent[y], fb[y], STRIDE)) continue;
+      lines[count++] = (uint8_t)y;
     }
   }
+  memset(dirtyBits, 0, sizeof(dirtyBits));
   if (!count) return;
 
   const uint32_t started = millis();
+  const uint32_t startedUs = micros();
   vcom ^= CMD_VCOM;   // one inversion per frame is enough at any sane frame rate
 
   SPI.beginTransaction(spiCfg());
@@ -154,6 +216,10 @@ void flushNow() {
       uint8_t y = lines[i + k];
       txbuf[p++] = (uint8_t)(y + 1);              // panel lines are 1-based
       const uint8_t* src = fb[y];
+      if (sent) {
+        memcpy(sent[y], src, STRIDE);
+        known[y >> 5] |= 1u << (y & 31);
+      }
       if (inverted_) {
         for (uint16_t j = 0; j < STRIDE; j++) txbuf[p + j] = (uint8_t)~src[j];
       } else {
@@ -175,13 +241,14 @@ void flushNow() {
   }
   SPI.endTransaction();
 
-  memset(dirtyBits, 0, sizeof(dirtyBits));
+  stats[statCount % STAT_N] = { startedUs, micros() - startedUs, count, sclkHz };
+  statCount++;
   lastWrite = millis();
   lastFlush = started; // Cap frame starts, without adding an idle gap after a long transfer.
 }
 
 void flush(uint32_t now) {
-  if (now - lastFlush < FLUSH_INTERVAL_MS) return;   // coalesce; dirt keeps
+  if (now - lastFlush < flushMs) return;   // coalesce; dirt keeps
   flushNow();
   // flushNow records its actual start; do not overwrite it with the caller's timestamp.
 }

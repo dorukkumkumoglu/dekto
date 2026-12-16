@@ -111,14 +111,15 @@ Assistant::State shown=Assistant::IDLE;
 // What stands between the screen and a question, if anything. Each has its own
 // words, and a change of reason repaints: "Connect me to WiFi" used to show
 // through a join that was seconds from done.
-enum Why : uint8_t { W_READY, W_KEY, W_WIFI_OFF, W_JOINING, W_OFFLINE, W_CLOCK };
+enum Why : uint8_t { W_READY, W_KEY, W_WIFI_OFF, W_SETUP, W_JOINING, W_OFFLINE, W_CLOCK };
 Why why() {
   if (!Assistant::configured()) return W_KEY;
-  Net::State n=Net::state();
-  if (n!=Net::ONLINE) {
-    if (!Net::enabled()) return W_WIFI_OFF;
-    if (n==Net::SCANNING || n==Net::CONNECTING) return W_JOINING;
-    return W_OFFLINE;
+  switch (Net::access()) {
+    case Net::ACCESS_DISABLED: return W_WIFI_OFF;
+    case Net::UNCONFIGURED: return W_SETUP;
+    case Net::JOINING: return W_JOINING;
+    case Net::DISCONNECTED: return W_OFFLINE;
+    default: break;
   }
   return Clock::valid()?W_READY:W_CLOCK;
 }
@@ -135,24 +136,50 @@ size_t nextLine(size_t pos,char* out,bool* bold,int row=-1) {
   if (bold) *bold=b;
   return AssistantText::lineW(text,pos,out,LINE_CAP,rowWidth(row),[b](char c){return gfx::charW(c,BODY_S,b);});
 }
-// Every row is the same width, so this is all the lines there are.
-int countLines() {
-  char line[LINE_CAP+1]; size_t pos=0; int n=0;
-  while (text[pos]) { pos=nextLine(pos,line,nullptr); ++n; }
-  return n;
+// One checkpoint every eight lines bounds memory even for newline-heavy
+// answers. A wheel step only rewraps the handful of rows around the viewport.
+constexpr int STEP=8;
+uint16_t starts[sizeof(text)/STEP+1], lineCount=0, answerRow=0;
+bool reading=false;
+void indexText() {
+  size_t pos=0;
+  lineCount=answerRow=0;
+  char line[LINE_CAP+1];
+  while (text[pos]) {
+    if (!(lineCount%STEP)) starts[lineCount/STEP]=(uint16_t)pos;
+    if (pos<answerAt) ++answerRow;
+    pos=nextLine(pos,line,nullptr);
+    ++lineCount;
+  }
 }
-// The furthest scroll worth having: the last line at the foot of the screen.
-uint16_t lastScroll() { int n=countLines(); return (uint16_t)(n>ROWS?n-ROWS:0); }
-// The thumb between the text and the mascot, when there is more than fits.
-float thumbTotal=0;                        // lines, as of the last full count
+size_t startOf(uint16_t row) {
+  if (row>=lineCount) return strlen(text);
+  size_t pos=starts[row/STEP];
+  char line[LINE_CAP+1];
+  for (int i=0;i<row%STEP;++i) pos=nextLine(pos,line,nullptr);
+  return pos;
+}
+uint16_t answerStart() {
+  return answering() && answerAt!=SIZE_MAX && answerRow>3 ? answerRow-3 : 0;
+}
+uint16_t lastScroll() {
+  // Even a one-line answer deserves the same position as it streams in.
+  uint16_t bottom=lineCount>ROWS ? lineCount-ROWS : 0;
+  return bottom>answerStart() ? bottom : answerStart();
+}
+uint16_t thumbTotal=0, thumbScroll=0;
 void thumbAt(int16_t x) {
-  constexpr int16_t Y=ROW_Y0, H=ROWS*ROW_PITCH;
-  gfx::fillRect(x,Y,ui::SCROLL_W,H,gfx::WHITE);
-  ui::scrollMark(x,Y,H,scroll,ROWS,thumbTotal);
+  if (thumbTotal<=ROWS) return;
+  ui::scrollMark(x,ROW_Y0,ROWS*ROW_PITCH,thumbScroll,ROWS,thumbTotal);
 }
-void drawScrollMark() {
-  thumbTotal=(float)countLines();
-  thumbAt(layout==L_CORNER?THUMB_CORNER_X:THUMB_COL_X);
+void drawScrollMark(bool full) {
+  int16_t x=layout==L_CORNER?THUMB_CORNER_X:THUMB_COL_X;
+  uint16_t total=lastScroll()+ROWS;
+  if (!full && thumbTotal==total && thumbScroll==scroll) return;
+  if (!full) thumbAt(x); // invert the old thumb back to white
+  thumbTotal=total;
+  thumbScroll=scroll;
+  thumbAt(x);
 }
 
 const char* status() {
@@ -238,6 +265,7 @@ void buildText() {
       strlcpy(text,"Stopping request.\n\nYou can return home.\nAn upload already sent may still be billed.",sizeof(text)); break;
     default:
       if (!Assistant::configured()) strlcpy(text,"Set my OpenAI key first.\n\nTo do it now, press 1.",sizeof(text));
+      else if (why()==W_SETUP) strlcpy(text,"Set up WiFi in Network.",sizeof(text));
       else if (why()==W_WIFI_OFF) strlcpy(text,"WiFi is off. Turn it on in Settings > Network.\n\nHold 1 to ask a question.",sizeof(text));
       else if (why()==W_JOINING) strlcpy(text,"Joining WiFi. One moment.\n\nHold 1 to ask a question.",sizeof(text));
       else if (why()==W_OFFLINE) strlcpy(text,"Connect to WiFi in Settings > Network, then return here.\n\nHold 1 to ask a question.",sizeof(text));
@@ -332,30 +360,47 @@ void drawIntro() {
   const char* a="Hold 1 and ask me";
   const char* b="a question!";
   if (!Assistant::configured()) { a="Set my OpenAI key first."; b="To do it now, press 1."; }
-  else if (why()==W_WIFI_OFF) { a="WiFi is off. Turn it"; b="on in Settings first."; }
+  else if (Net::needsSetup()) { a=Net::offlineMessage(); b="Press 1 for Network."; }
   else if (why()==W_JOINING) { a="Joining WiFi..."; b="one moment."; }
   else if (why()==W_OFFLINE) { a="Connect me to WiFi"; b="in Settings first."; }
   else if (!Clock::valid()) { a="Getting the time..."; b="one moment."; }
   body(SCREEN_W/2-gfx::textFW(a,BODY_S,false)/2,INTRO_TEXT_Y,a);
   body(SCREEN_W/2-gfx::textFW(b,BODY_S,false)/2,INTRO_TEXT_Y+INTRO_PITCH,b);
   // Without a key, switch 1 opens the hotspot setup instead of listening.
-  if (!Assistant::configured()) ui::keys("Set key",nullptr,"Desktop");
-  else ui::keys(nullptr,nullptr,"Desktop","Talk");
+  const char* back=OS::depth()>2?"Back":nullptr;
+  if (!Assistant::configured()) ui::keys("Set key",back,"Desktop");
+  else if (Net::needsSetup()) ui::keys("Network",back,"Desktop");
+  else ui::keys(nullptr,back,"Desktop",ready()?"Talk":nullptr);
   memset(paintedLines,0,sizeof(paintedLines));
   paintedRevision=Assistant::revision(); lastPaint=millis();
 }
-void draw(bool full=true) {
+void draw(bool full=true, bool wheel=false, size_t anchor=SIZE_MAX) {
+  if (!answering() || (shown!=Assistant::STREAMING && shown!=Assistant::READY)) reading=false;
   shown=Assistant::state();
   whyShown=why();
   if (intro()) { drawIntro(); return; }
-  buildText();
+  if (!wheel) buildText();
   if (full) {
+    thumbTotal=0;
     gfx::clear(gfx::WHITE); bar(status());
     memset(paintedLines,0,sizeof(paintedLines));
     stage();
   }
-  char line[LINE_CAP+1]; size_t pos=0;
-  for (uint16_t i=0;i<scroll && text[pos];++i) pos=nextLine(pos,line,nullptr);
+  if (!wheel) indexText();
+  if (answering() && !reading && answerAt!=SIZE_MAX) {
+    // Keep the end of a long question and a gap above the first answer.
+    scroll=answerStart();
+  } else if (anchor!=SIZE_MAX) {
+    scroll=0;
+    uint16_t end=lastScroll();
+    while (scroll<end) {
+      uint16_t middle=scroll+(end-scroll+1)/2;
+      if (startOf(middle)<=anchor) scroll=middle;
+      else end=middle-1;
+    }
+  }
+  if (scroll>lastScroll()) scroll=lastScroll();
+  char line[LINE_CAP+1]; size_t pos=startOf(scroll);
   for (int row=0;row<ROWS;++row) {
     line[0]=0;
     bool bold=false;
@@ -370,10 +415,10 @@ void draw(bool full=true) {
   }
   if (full) {
     bool busy=Assistant::busy();
-    ui::keys(nullptr,busy?"Cancel":"New chat","Desktop",busy?nullptr:"Talk");
+    ui::keys(nullptr,busy?"Cancel":OS::depth()>2?"Back":"New chat","Desktop",busy?nullptr:"Talk");
   }
-  drawScrollMark();
-  paintedRevision=Assistant::revision(); lastPaint=millis();
+  drawScrollMark(full);
+  if (!wheel) { paintedRevision=Assistant::revision(); lastPaint=millis(); }
 }
 // Giggles for a tickle, as big as the tickle: a lone blip for a nudge, a
 // two-note "hee" for a bit more, a run of them for a proper go. All of it sits
@@ -415,6 +460,7 @@ void enter() {
   Assistant::dismiss();
   Assistant::standby(true);   // connect now, so the press only has to talk
   askedOnce=false; wantNetwork(millis());
+  reading=false;
   layout=L_INTRO;             // arriving, it is placed where it belongs, not hopped there
   scroll=0; draw();
 }
@@ -425,7 +471,8 @@ int8_t launchIdx=-1;
 uint32_t launchAt=0;
 char launchCity[Wx::NAME_CAP];
 void launching(uint32_t now) {
-  if (launchIdx<0 && Assistant::state()==Assistant::READY) {
+  if (Assistant::state()!=Assistant::READY) { launchIdx=-1; return; }
+  if (launchIdx<0) {
     launchIdx=Assistant::takeLaunch(launchCity,sizeof(launchCity));
     launchAt=now;
   }
@@ -435,11 +482,18 @@ void launching(uint32_t now) {
     Launch::open(i,launchCity);
   }
 }
+void resumeConversation() {
+  // Retain the viewport of a finished answer, but never restart recording.
+  if (Assistant::state()!=Assistant::READY) { enter(); return; }
+  Assistant::standby(true);
+  draw();
+}
 void leave() { launchIdx=-1; Assistant::standby(false); Assistant::listenAround(false); Assistant::cancel(); }
 bool event(const Event& e) {
   switch (e.type) {
     case EV_SELECT_DOWN:
-      if (!Assistant::configured()) return true;   // the tap (EV_SELECT) opens setup
+      launchIdx=-1;
+      if (!Assistant::configured() || Net::needsSetup()) return true;   // the tap (EV_SELECT) opens setup
       if (!Assistant::busy()) {
         // Flush the initial prompt before starting I2S. Live deltas repaint below.
         gfx::clear(gfx::WHITE); bar("Listening");
@@ -464,6 +518,7 @@ bool event(const Event& e) {
     case EV_SELECT: case EV_SELECT_LONG:
       // No key: 1 goes to the hotspot setup, on its API key tab. With a key,
       // a press is push-to-talk (the DOWN/UP edges above) and these do nothing.
+      if (Assistant::configured() && Net::needsSetup() && !Assistant::busy()) { OS::open(&app_wifi); return true; }
       if (!Assistant::configured() && !Assistant::busy()) {
         Buzzer::sfx(SFX_SELECT);
         KeySetup::firstTab(KeySetup::TAB_KEY);
@@ -471,17 +526,19 @@ bool event(const Event& e) {
       }
       return true;
     case EV_BACK:
+      launchIdx=-1;
+      if (!Assistant::busy() && OS::depth()>2) return false;
       if (Assistant::busy()) Assistant::cancel(); else Assistant::newConversation();
       scroll=0; draw(); return true;
     case EV_ENC:
       // Nothing to scroll before the first question, so the wheel tickles.
       if (intro()) { giggle(Mascot::tickle(millis(),e.v)); return true; }
       if (Assistant::state()!=Assistant::CANCELLING) {
-        buildText();
+        if (answering()) reading=true;
         int last=lastScroll();
         int next=static_cast<int>(scroll)+e.v;
         scroll=static_cast<uint16_t>(next<0?0:next>last?last:next);
-        draw();
+        draw(false,true);
       }
       return true;
     default: return false;
@@ -510,8 +567,9 @@ void tick(uint32_t now) {
   // can take the space it left.
   if (layout==L_HOPPING && now-hoppedAt>=300 && (Mascot::landed() || now-hoppedAt>=900)) {
     Mascot::clearArea(0,0,0,0);
+    size_t anchor=startOf(scroll);
     layout=L_CORNER;
-    draw();
+    draw(true,false,anchor);
   }
   // The room is listened to only while the mascot is alone on screen.
   Assistant::listenAround(intro());
@@ -535,4 +593,4 @@ void tick(uint32_t now) {
   launching(now);
 }
 }
-const App app_assistant={Assistant::modelTitle,iconAssistant,enter,leave,event,tick,33};
+const App app_assistant={"Assistant",iconAssistant,enter,leave,event,tick,33,leave,resumeConversation};

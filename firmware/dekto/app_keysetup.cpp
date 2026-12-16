@@ -61,7 +61,7 @@ void result() {
   const char* net = KeySetup::wifi();
   if (net[0]) {
     if (Net::connectedTo(net)) {
-      ui::alert("Connected", KeySetup::keySaved() ? "Key saved too." : Net::ip(), "OK");
+      ui::alert("Connected", KeySetup::keySaved() ? "Key saved too." : net, "OK");
       return;
     }
     switch (Net::failure()) {
