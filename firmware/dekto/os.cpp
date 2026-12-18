@@ -39,7 +39,7 @@ static const App* cur() { return stack[sp - 1]; }
 // at once.
 static bool settingsChild(const App* a) {
   return a == &app_wifi || a == &app_aisettings || a == &app_soundset || a == &app_perfset ||
-         a == &app_sound || a == &app_system;
+         a == &app_uiset || a == &app_sound || a == &app_system;
 }
 static bool slides(const App* parent, const App* child) {
   return parent == &app_settings && settingsChild(child);
@@ -68,8 +68,8 @@ static bool haveShots() {
 // across (the rules between rows, a band's solid rows) never move, and a
 // row's own ground fills in behind its words, so no rule or band ever shows
 // an end. Back still slides (above); any press lands it at once.
-constexpr int16_t  REV_Y0 = CONTENT_Y, REV_Y1 = KEYS_SLIM, REV_RB = SCREEN_W / 8;
-constexpr int16_t  REV_ROWS = (REV_Y1 - REV_Y0) / ui::ROW_H;
+constexpr int16_t  REV_Y0 = CONTENT_Y, REV_RB = SCREEN_W / 8;
+
 constexpr uint32_t REV_GAP_MS = 22;       // each row starts this much after the one above
 constexpr uint32_t REV_MS = 300, REV_MORE_MS = 14;   // the top row's time, and each next one's more
 constexpr float    REV_TRAVEL = 0.4f;     // of the screen's width: from where the words start
@@ -77,7 +77,7 @@ static bool        revealing = false;
 
 static bool reveals(const App* a) {
   return a == &app_settings || a == &app_wifi || a == &app_aisettings || a == &app_soundset ||
-         a == &app_perfset || a == &app_wifiscan || a == &app_notes;
+         a == &app_perfset || a == &app_uiset || a == &app_wifiscan || a == &app_notes;
 }
 
 // Out of the back of the overshoot: 1 to 0, dipping a little below once.
@@ -108,16 +108,16 @@ static void land();
 static void revealFrame(uint32_t now) {
   const uint32_t ms = now - slideAt;
   bool moving = false;
-  for (int16_t i = 0; i < REV_ROWS; i++) {
+  for (int16_t i = 0; i < ui::listRows(); i++) {
     const float t = ((float)ms - i * REV_GAP_MS) / (float)(REV_MS + i * REV_MORE_MS);
     if (t < 1) moving = true;
     const float k = t <= 0 ? 1.0f : revLeft(t);
     const int16_t off = (int16_t)lroundf(SCREEN_W * REV_TRAVEL * k);
-    const int16_t y0 = REV_Y0 + i * ui::ROW_H, y1 = i + 1 == REV_ROWS ? REV_Y1 : y0 + ui::ROW_H;
+    const int16_t y0 = REV_Y0 + i * ui::ROW_H, y1 = i + 1 == ui::listRows() ? ui::contentBottom() : y0 + ui::ROW_H;
     // Before its turn a row's words wait off to the right, out of sight.
     for (int16_t y = y0; y < y1; y++) revealLine(y, t <= 0 ? SCREEN_W : off);
   }
-  Display::markRows(REV_Y0, REV_Y1 - 1);
+  Display::markRows(REV_Y0, ui::contentBottom() - 1);
   if (!moving) land();
 }
 
@@ -125,8 +125,8 @@ static void land() {
   if (revealing) {
     revealing = false;
     Display::animate(false);
-    for (int16_t y = REV_Y0; y < REV_Y1; y++) memcpy(Display::fb[y], shotB + y * REV_RB, REV_RB);
-    Display::markRows(REV_Y0, REV_Y1 - 1);
+    for (int16_t y = REV_Y0; y < ui::contentBottom(); y++) memcpy(Display::fb[y], shotB + y * REV_RB, REV_RB);
+    Display::markRows(REV_Y0, ui::contentBottom() - 1);
     nextTick = millis();
     return;
   }
@@ -177,8 +177,9 @@ static void enterCurrent(bool resume = false, int8_t dir = 0, bool reveal = fals
 void open(const App* a) {
   if (sp >= MAX_DEPTH || a == nullptr) { Buzzer::sfx(SFX_DENY); return; }
   land();
-  const bool reveal = reveals(a) && haveShots();
-  const bool slide = !reveal && slides(cur(), a) && haveShots();   // Settings' other screens
+  // Limit animations (Settings > Interface): the new screen, at once.
+  const bool reveal = !calmMotion && reveals(a) && haveShots();
+  const bool slide = !calmMotion && !reveal && slides(cur(), a) && haveShots();   // Settings' other screens
   if (slide) ui::takeScreen(shotA);
   if (cur()->leave) cur()->leave();
   stack[sp++] = a;
@@ -189,7 +190,7 @@ void open(const App* a) {
 void back() {
   if (sp <= 1) { Buzzer::sfx(SFX_DENY); return; }
   land();
-  const bool slide = slides(stack[sp - 2], cur()) && haveShots();
+  const bool slide = !calmMotion && slides(stack[sp - 2], cur()) && haveShots();
   if (slide) ui::takeScreen(shotA);
   if (cur()->leave) cur()->leave();
   returningChild = cur();

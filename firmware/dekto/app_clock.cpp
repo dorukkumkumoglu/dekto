@@ -1,8 +1,9 @@
 // app_clock.cpp - the time, as big as the panel allows, the alarm, a
-// stopwatch, a timer and reminders.
+// stopwatch and a timer.
 //
-// Five pages, and the wheel turns between them: the clock, the alarm, the
-// stopwatch, the timer, then reminders. The app always opens on the digital
+// Four pages, and the wheel turns between them: the clock, the alarm, the
+// stopwatch, then the timer. (Reminders were a fifth until 2026-12-16; they
+// are notes with a time now, in Notes.) The app always opens on the digital
 // clock (or the page the Assistant asked for, or the one it was on when a ring
 // screen came over it); switch 1 flips the face to analog and back while you
 // are in it.
@@ -22,11 +23,6 @@
 // resumes; hold 1 resets it. It counts on the RTC timer (timer.h), so it keeps
 // going through deep sleep and wakes the device to ring.
 //
-// The reminders page shows one reminder at a time, soonest first: when, and
-// what. 1 goes to the next, hold 1 deletes the one shown (asked first: 1
-// deletes, 2 or the wheel keeps it). They are set by asking the Assistant;
-// with none, hold 1 opens it listening.
-//
 // The analog face repaints once a second for its second hand, over its dial
 // kept from the first paint; the digital one is a flip clock whose changed
 // cards flip each second. Left untouched for 20 s
@@ -42,7 +38,7 @@
 #include "wallclock.h"
 #include "alarm.h"
 #include "timer.h"
-#include "remind.h"
+#include "remind.h"   // its day and time words, for the timer
 #include "ring.h"
 #include "assistant_text.h"
 #include <math.h>
@@ -50,7 +46,7 @@
 namespace {
 
 enum : uint8_t { P_CLOCK = CLOCK_FACE, P_ALARM = CLOCK_ALARM, P_WATCH = CLOCK_WATCH, P_TIMER = CLOCK_TIMER,
-                 P_REMIND = CLOCK_REMIND, NPAGES };
+                 NPAGES };
 
 // ------------------------------------------------------------------ analog
 // A rectangular station clock, after the double-sided platform clocks, with
@@ -70,7 +66,9 @@ enum : uint8_t { P_CLOCK = CLOCK_FACE, P_ALARM = CLOCK_ALARM, P_WATCH = CLOCK_WA
 constexpr int16_t NUM_IN_X = 26, NUM_IN_Y = 6;
 constexpr int16_t FULL_PAD_B = 3;                            // full screen: 3 px more under the 6 (2026-12-13)
 constexpr float   BATON_L = 24, BATON_HALF = 3.5f;           // the 1, 5, 7, 11 blocks
-constexpr uint32_t FULL_MS = 20000;                          // untouched this long: full screen
+// Untouched for Settings > Interface > Full-screen clock (20 s unless
+// changed; never at 0): the keys go and the face has the screen.
+uint32_t fullMs() { return FULL_AFTER_S[clockFullAfter] * 1000u; }
 // Every big readout here sets its colon this much further from the figures
 // either side than the face does.
 constexpr int16_t COLON = 4;
@@ -133,12 +131,12 @@ constexpr uint8_t LAPS   = 8;         // the latest eight, in two columns of fou
 constexpr uint8_t LAP_ROWS = 4;
 constexpr int16_t LAP_H  = 21;
 constexpr int16_t LAP_COL_GAP = 40;  // between the two columns of laps
-constexpr int16_t TIME_Y = CONTENT_Y + 12;
-constexpr int16_t LAP_Y  = TIME_Y + 7 * SCALE + 12;
-static_assert(LAP_Y + LAP_ROWS * LAP_H <= KEYS_TOP - 2, "the laps clear the key bar");
+inline int16_t timeY() { return CONTENT_Y + 12 + ui::extraHeight() / 2; }
+inline int16_t lapY() { return timeY() + 7 * SCALE + 12; }
+
 
 uint8_t  page = P_CLOCK;
-uint8_t  nextPage = P_CLOCK;          // where the next visit opens (clockShowPage)
+uint8_t  nextPage = P_CLOCK;
 int32_t  shownSec = -2;
 bool     full = false;                // clock page with the key bar hidden
 uint32_t touchedAt;
@@ -146,17 +144,20 @@ char     shownCards[3][3];            // hours, minutes, seconds as on the cards
 bool     flipping = false;
 uint32_t flipAt = 0;
 uint8_t  flipMask = 0;                // which cards are flipping
-// The way in (2026-12-15): each time a clock face is opened (the app, a
-// switch of face, or the wheel onto it) the flip clock's cards flip over
-// from blank and the analog hands sweep round from twelve. `intro` asks for
-// it on the next drawClock; a repaint (full screen, midnight) has none.
+// Entry and explicit face changes request a reveal on the next draw.
 bool     intro = false;
 // The wheel's page change slides the whole screen sideways, the new page in
 // after the old, carrying a little past and back once (2026-12-15). bufA holds the old screen, bufB the new.
 bool     sliding = false;
 uint32_t slideAt = 0;
+ui::Wheel pageWheel;
 int8_t   slideDir = 1;
-bool     slideBar = false;            // both pages have the top bar: its rule and shadow stay put
+bool     layerFrom = false, layerTo = false;   // the page left, or the one coming, has hands or a line
+// The slide's steps between parts: whole ones (0.6 was tried on 2026-12-16
+// and put back).
+constexpr float STEP = 1;
+constexpr float LAYER_ORDER = 3 * STEP;        // their place in the slide's order: a beat behind
+constexpr float BANDS_LAG = 0.33f;             // of that lag, for the bands' line
 bool     bandsFace = false;           // the third face (not clockDigital): the turning bands
 bool     sweeping = false;
 uint32_t sweepAt = 0;
@@ -175,9 +176,10 @@ uint8_t  lapCount;
 
 // ------------------------------------------------------------------ alarm
 constexpr uint8_t AL_SCALE = 12;      // the 120 px numerals, 84 px figures
-constexpr int16_t AL_TIME_Y = CONTENT_Y + 22;
-constexpr int16_t AL_LINE_Y = AL_TIME_Y + 7 * AL_SCALE + 26;
-constexpr uint32_t AL_FAST_MS = 90;   // detents closer than this are a spin
+inline int16_t alTimeY() { return CONTENT_Y + 22 + ui::extraHeight() / 2; }
+inline int16_t alLineY() { return alTimeY() + 7 * AL_SCALE + 26; }
+// Detents closer than wheelSpinMs() are a spin (90 ms until 2026-12-16, now
+// Settings > Interface > Wheel speed's Normal).
 constexpr int16_t AL_MARGIN = 10;     // the setting highlight, out from the figures' ink
 enum : uint8_t { E_NONE, E_HOURS, E_MINUTES };
 uint8_t  editing = E_NONE;
@@ -193,16 +195,8 @@ uint16_t tmMin, tmSec;                // the length being set
 char     shownTimer[6];               // the figures as drawn, for textDiff
 uint8_t  shownTmState = 0xFF;
 
-// ------------------------------------------------------------------ reminders
-constexpr uint8_t RM_SCALE = 8;       // the stopwatch's 56 px figures
-constexpr int16_t RM_TIME_Y = CONTENT_Y + 12;
-constexpr int16_t RM_TEXT_Y = RM_TIME_Y + 7 * RM_SCALE + 18;
-constexpr uint8_t RM_LINE_CAP = 80;
-uint8_t  rmSel = 0;                   // the one shown
-bool     rmAsk = false;               // "delete it?" is up
-
 // ------------------------------------------------------------------ clock
-int16_t faceH() { return full ? SCREEN_H : KEYS_SLIM - 2; }
+int16_t faceH() { return full || hideKeyHints ? SCREEN_H : KEYS_SLIM - 2; }
 
 // How far along a ray from the centre a superellipse of half-size w x h lies:
 // |x/w|^4 + |y/h|^4 = 1, a rectangle with well rounded corners. The numerals
@@ -353,10 +347,21 @@ float inOutCubic(float p) {
 }
 float sweepEase(uint32_t ms) { return inOutCubic(fminf(1.0f, sweepMs / ms)); }
 
+// Faces drawn without what moves on its own in a page slide (2026-12-16):
+// the analog hands, the bands' line. The slide draws them itself, a beat
+// behind the face, for a little parallax.
+bool noLayer = false;
+int16_t layerTop = 0;
+// Off while a slide is set up: bufA then holds the page being left, and the
+// dial must not be kept over it (it was, until 2026-12-16, so the face slid
+// in over a copy of itself instead of the page it left).
+bool keepDial = true;           // the first row they may draw on: under a top bar coming in over them
+void handsAt(int16_t dx, int32_t sec);
+
 void paintFace(int32_t sec, bool fresh) {
   // Full screen, the face stops FULL_PAD_B short of the panel's foot. The
   // numerals hang from the top, so only the bottom half moves up.
-  const int16_t H = full ? (int16_t)(SCREEN_H - FULL_PAD_B) : faceH(), CX = SCREEN_W / 2, CY = H / 2;
+  const int16_t H = (full || hideKeyHints) ? (int16_t)(SCREEN_H - FULL_PAD_B) : faceH(), CX = SCREEN_W / 2, CY = H / 2;
   // The centre as a fraction: an odd height puts it between two rows, and
   // rounding it to one would move the bottom numerals a pixel too far.
   const float CYF = H / 2.0f;
@@ -381,7 +386,7 @@ void paintFace(int32_t sec, bool fresh) {
       // Plain (they stood up off the face for part of 2026-12-15).
       gfx::textDial(nx - w / 2, ny - CAP / 2, num, INK);
     }
-    if (bufA) { takeFace(bufA); haveDial = true; }
+    if (bufA && keepDial) { takeFace(bufA); haveDial = true; }
   }
 
   if (sec < 0) {
@@ -394,6 +399,17 @@ void paintFace(int32_t sec, bool fresh) {
     gfx::textCenter(CX, ny + 6, "Connect WiFi for time", 1, INK);
     return;
   }
+  if (!noLayer) handsAt(0, sec);
+}
+
+// The hands, their pivot `dx` px off the face's centre.
+void handsAt(int16_t dx, int32_t sec) {
+  if (sec < 0) return;
+  const int16_t H = (full || hideKeyHints) ? (int16_t)(SCREEN_H - FULL_PAD_B) : faceH();
+  const float CX = SCREEN_W / 2 + dx, CYF = H / 2.0f;
+  const int16_t CAP = gfx::textDialCap();
+  const float RH = H / 2.0f - NUM_IN_Y - CAP / 2.0f;
+  gfx::clipRows(layerTop, faceH());
   // The hour hand moves on with each minute, the minute hand steps on the
   // minute, the second hand on the second.
   int32_t m = sec / 60;
@@ -413,6 +429,7 @@ void paintFace(int32_t sec, bool fresh) {
   handShadow(CX, CYF, hr, RH * 0.66f, 16, 7.5f, 6, SHADE_LIGHT);
   hand(CX, CYF, hr, RH * 0.66f, 16, 7.5f, 6, HAND_ROUND, GREY);
   hand(CX, CYF, sc, RH - 2, SEC_TAIL, SEC_HALF, SEC_HALF, 0, INK, 1);
+  gfx::noClip();
 }
 
 // ------------------------------------------------------------------ bands
@@ -576,6 +593,21 @@ void bandPass(float cx, float cy, float r, float tickR, bool tickIn, float numR,
   }
 }
 
+// Invert one continuous line across the tracks and into both margins, at
+// column `cx`: over whatever is there, so a slide can move it on its own.
+void bandsLine(int16_t cx) {
+  const int16_t top = (int16_t)(BAND_CY - HR_R - HR_W) - BAND_OVERHANG_TOP;
+  const int16_t bot = (int16_t)(BAND_CY - MN_R + MN_W) + BAND_OVERHANG;
+  gfx::clipRows(layerTop, faceH());
+  // Its shadow first, as the analog hands cast theirs: the line's shape
+  // HAND_SHADOW px down and to the right, 50% that only darkens, so it shows
+  // on the white and is lost in the black hours (2026-12-16).
+  gfx::darken(cx - BAND_LINE / 2 + (int16_t)HAND_SHADOW, top + (int16_t)HAND_SHADOW, BAND_LINE, bot - top, 50);
+  gfx::invertRect(cx - BAND_LINE / 2, top, BAND_LINE, bot - top);
+  gfx::noClip();
+  Display::markRows(0, faceH() - 1);
+}
+
 void paintBands(int32_t sec) {
   const int16_t CX = SCREEN_W / 2 + bandsDX, H = faceH();
   // The clip's end is exclusive. It was H - 1 until 2026-12-16, which kept the
@@ -613,14 +645,7 @@ void paintBands(int32_t sec) {
   bandPass(CX, BAND_CY, MN_R, MN_R - MN_W + 2, false, MN_R + MN_W - 2, true, 60, MN_EVERY, 1, mv, MN_S,
            gfx::BLACK, 100, true, q, none);
   for (uint8_t i = 0; i < nq; i++) drawLabel(q[i]);
-  // Invert one continuous line across the tracks and into both margins.
-  const int16_t top = (int16_t)(BAND_CY - HR_R - HR_W) - BAND_OVERHANG_TOP;
-  const int16_t bot = (int16_t)(BAND_CY - MN_R + MN_W) + BAND_OVERHANG;
-  // Its shadow first, as the analog hands cast theirs: the line's shape
-  // HAND_SHADOW px down and to the right, 50% that only darkens, so it shows
-  // on the white and is lost in the black hours (2026-12-16).
-  gfx::darken(CX - BAND_LINE / 2 + (int16_t)HAND_SHADOW, top + (int16_t)HAND_SHADOW, BAND_LINE, bot - top, 50);
-  gfx::invertRect(CX - BAND_LINE / 2, top, BAND_LINE, bot - top);
+  if (!noLayer) bandsLine(SCREEN_W / 2);
   // Not set: said in the middle of the empty minutes, clear of the keys.
   if (sec < 0) gfx::textBCenter(CX + 50, (int16_t)(BAND_CY - MN_R) - 7, "Not set", 2, gfx::BLACK);
   gfx::noClip();
@@ -723,7 +748,6 @@ void drawCard(const Card& c, const char* two) {
 }
 
 // The whole face as it stands at `sec`.
-// `blank`: the cards with nothing on them (the way in flips over from that).
 void paintCards(char (*t)[3]) {
   gfx::fillRect(0, 0, SCREEN_W, faceH(), gfx::WHITE);
   Card c[3];
@@ -735,9 +759,9 @@ void paintCards(char (*t)[3]) {
   // on the card, which read high once the plates hung under it).
   gfx::textF(c[0].x + 4, c[2].y + SEC_PAD_Y + 7 * FLIP_SEC_S - (int16_t)(7 * DATE), d[0] ? d : "Not set", DATE, false, gfx::BLACK);
 }
-void paintDigital(int32_t sec, bool blank = false) {
+void paintDigital(int32_t sec) {
   char t[3][3];
-  cardTexts(blank ? -1 : sec, t);
+  cardTexts(sec, t);
   paintCards(t);
 }
 
@@ -792,33 +816,38 @@ void flipTick(uint32_t now) {
     if (flipMask & (1 << i)) flipFrame(c[i], p);
 }
 
-// The way in, from blank (on screen) to the time `sec`: the faces between
-// are drawn now, then revealFrame() plays them.
-void revealStart(int32_t sec, uint32_t now) {
-  static_assert(REVEAL_FLIPS == 2, "a face buffer for each face between");
-  revealFlips = bufC ? 2 : 1;
-  uint8_t* faces[3] = { bufA, bufC, bufB };       // the time always ends in bufB
-  if (revealFlips == 1) faces[1] = bufB;
-  // Each card starts `back` numbers before its own, as a flip clock would
-  // have shown them (blank cards at first, then the one before).
-  const uint32_t h = (uint32_t)(sec / 3600 % 24), m = (uint32_t)(sec / 60 % 60), sc = (uint32_t)(sec % 60);
+// Draw just the opening cards before the OS flushes the first frame.
+// The remaining cards are prepared on the next tick, after the launcher
+// has already disappeared. Reuse the displayed face as the first leaf.
+bool prepareReveal = false;
+void revealCards(int32_t sec, unsigned back) {
   char t[3][3];
-  for (uint8_t f = 0; f <= revealFlips; f++) {
-    const uint32_t back = revealFlips - f;
-    snprintf(t[0], 3, "%02u", (unsigned)((h + 24 - back) % 24));
-    snprintf(t[1], 3, "%02u", (unsigned)((m + 60 - back) % 60));
-    snprintf(t[2], 3, "%02u", (unsigned)((sc + 60 - back) % 60));
-    paintCards(t);
-    takeFace(faces[f]);
-    revealFaces[f] = faces[f];
+  snprintf(t[0], 3, "%02u", (unsigned)(sec / 3600 + 24 - back) % 24);
+  snprintf(t[1], 3, "%02u", (unsigned)(sec / 60 + 60 - back) % 60);
+  snprintf(t[2], 3, "%02u", (unsigned)(sec + 60 - back) % 60);
+  paintCards(t);
+}
+
+void prepareCards() {
+  prepareReveal = false;
+  takeFace(bufA);
+  revealFaces[0] = bufA;
+  if (!bufC) bufC = (uint8_t*)malloc(FACE_BYTES);
+  revealFlips = bufC ? REVEAL_FLIPS : 1;
+  if (bufC) {
+    revealCards(shownSec, 1);
+    takeFace(bufC);
+    revealFaces[1] = bufC;
   }
-  revealing = true;
-  revealAt = now;
-  Display::animate(true);
+  paintDigital(shownSec);
+  takeFace(bufB);
+  revealFaces[revealFlips] = bufB;
+  revealAt = millis();
 }
 
 void revealFrame(uint32_t now) {
   if (!revealing) return;
+  if (prepareReveal) { prepareCards(); now = revealAt; }
   Card c[3];
   cards(c);
   bool done = true;
@@ -878,14 +907,14 @@ void drawClock() {
   if (sweeping || revealing) Display::animate(false);   // a way in cut short
   flipping = sweeping = false;
   sweepMs = 1e9f;
-  revealing = false;
+  prepareReveal = revealing = false;
   haveDial = false;
   if (clockDigital) {
     if (in) {
       // From two numbers before, over and over to the time.
-      paintDigital(sec, true);
-      revealStart(sec, millis());
-      revealFrame(revealAt);
+      revealCards(sec, REVEAL_FLIPS);
+      prepareReveal = revealing = true;
+      Display::animate(true);
     } else paintDigital(sec);
     cardTexts(sec, shownCards);
     if (!full) ui::keys("Analog", "Back", "Desktop");
@@ -926,12 +955,12 @@ uint32_t nowElapsed(uint32_t now) { return running ? elapsed + (now - startedAt)
 void paintTime(uint32_t ms) {
   char buf[16];
   fmt(buf, ms);
-  gfx::textDiff((SCREEN_W - gfx::textDiffW("00:00.00", SCALE, COLON)) / 2, TIME_Y, buf, shownWatch,
+  gfx::textDiff((SCREEN_W - gfx::textDiffW("00:00.00", SCALE, COLON)) / 2, timeY(), buf, shownWatch,
                 DIGITS, SCALE, gfx::BLACK, gfx::WHITE, COLON);
 }
 
 void paintLaps() {
-  gfx::fillRect(0, LAP_Y, SCREEN_W, KEYS_TOP - 2 - LAP_Y, gfx::WHITE);
+  gfx::fillRect(0, lapY(), SCREEN_W, (hideKeyHints ? SCREEN_H : KEYS_TOP) - 2 - lapY(), gfx::WHITE);
   char buf[32], t[16];
   // Newest first, down the left column and on down the right. The lap
   // number right-aligned in a column of its own, so the times line up; the
@@ -942,7 +971,7 @@ void paintLaps() {
   const int16_t colW = entryW + LAP_COL_GAP;
   const int16_t x0 = (SCREEN_W - (2 * entryW + LAP_COL_GAP)) / 2;
   for (uint8_t i = 0; i < n; i++) {
-    int16_t x = x0 + (i / LAP_ROWS) * colW, y = LAP_Y + (i % LAP_ROWS) * LAP_H;
+    int16_t x = x0 + (i / LAP_ROWS) * colW, y = lapY() + (i % LAP_ROWS) * LAP_H;
     snprintf(buf, sizeof(buf), "%u", (unsigned)(lapCount - i));
     gfx::textB(x + numW - gfx::textBW(buf, 2), y, buf, 2, gfx::BLACK);
     fmt(t, laps[i]);
@@ -968,7 +997,7 @@ void paintAlarmTime() {
   uint16_t m = editing ? editMin : Alarm::minute();
   char t[8];
   snprintf(t, sizeof(t), "%02u:%02u", (unsigned)(m / 60), (unsigned)(m % 60));
-  int16_t x = alX(), y = AL_TIME_Y, h = 7 * AL_SCALE;
+  int16_t x = alX(), y = alTimeY(), h = 7 * AL_SCALE;
   gfx::fillRect(0, y - 8, SCREEN_W, h + 16, gfx::WHITE);
   char prev[6] = {};
   gfx::textDiff(x, y, t, prev, 5, AL_SCALE, gfx::BLACK, gfx::WHITE, COLON);
@@ -997,8 +1026,8 @@ void paintAlarmLine() {
   char l[40];
   alarmLine(l, sizeof(l));
   strlcpy(shownStatus, l, sizeof(shownStatus));
-  gfx::fillRect(0, AL_LINE_Y - 2, SCREEN_W, 24, gfx::WHITE);
-  gfx::textBCenter(SCREEN_W / 2, AL_LINE_Y, l, 2, gfx::BLACK);
+  gfx::fillRect(0, alLineY() - 2, SCREEN_W, 24, gfx::WHITE);
+  gfx::textBCenter(SCREEN_W / 2, alLineY(), l, 2, gfx::BLACK);
 }
 
 void alarmKeys() {
@@ -1023,7 +1052,7 @@ void drawAlarm() {
 }
 
 // A field the wheel sets, 0..mod-1, wrapping: one a detent, or spun (detents
-// closer than AL_FAST_MS), five on the fives.
+// closer than wheelSpinMs()), five on the fives.
 uint16_t stepField(uint16_t x, uint16_t mod, int8_t v, bool fast) {
   if (!fast) return (uint16_t)(((int32_t)x + v % mod + mod) % mod);
   int32_t snapped = v > 0 ? (x / 5 + 1) * 5 : ((x + 4) / 5 - 1) * 5;
@@ -1036,7 +1065,7 @@ uint16_t stepField(uint16_t x, uint16_t mod, int8_t v, bool fast) {
 void nudge(int8_t v, uint32_t now) {
   uint16_t h = editMin / 60, m = editMin % 60;
   if (editing == E_HOURS) h = (uint16_t)((h + 24 + v % 24) % 24);
-  else                    m = stepField(m, 60, v, now - lastDetentAt < AL_FAST_MS);
+  else                    m = stepField(m, 60, v, now - lastDetentAt < wheelSpinMs());
   lastDetentAt = now;
   editMin = (uint16_t)(h * 60 + m);
 }
@@ -1090,7 +1119,7 @@ void paintTimerTime(bool whole) {
   char t[12];
   if (editing) snprintf(t, sizeof(t), "%02u:%02u", (unsigned)tmMin, (unsigned)tmSec);
   else Timer::figures(Timer::leftMs(), t, sizeof(t));
-  int16_t x = alX(), y = AL_TIME_Y, h = 7 * AL_SCALE;
+  int16_t x = alX(), y = alTimeY(), h = 7 * AL_SCALE;
   if (whole) {
     gfx::fillRect(0, y - 8, SCREEN_W, h + 16, gfx::WHITE);
     memset(shownTimer, 0, sizeof(shownTimer));
@@ -1133,8 +1162,8 @@ void paintTimerLine() {
   char l[40];
   timerLine(l, sizeof(l));
   strlcpy(shownStatus, l, sizeof(shownStatus));
-  gfx::fillRect(0, AL_LINE_Y - 2, SCREEN_W, 24, gfx::WHITE);
-  gfx::textBCenter(SCREEN_W / 2, AL_LINE_Y, l, 2, gfx::BLACK);
+  gfx::fillRect(0, alLineY() - 2, SCREEN_W, 24, gfx::WHITE);
+  gfx::textBCenter(SCREEN_W / 2, alLineY(), l, 2, gfx::BLACK);
 }
 
 void timerKeys() {
@@ -1187,7 +1216,7 @@ bool timerEvent(const Event& e, uint32_t now) {
   }
   switch (e.type) {
     case EV_ENC: {
-      bool fast = now - lastDetentAt < AL_FAST_MS;
+      bool fast = now - lastDetentAt < wheelSpinMs();
       if (editing == E_HOURS) tmMin = stepField(tmMin, 100, e.v, fast);
       else                    tmSec = stepField(tmSec, 60, e.v, fast);
       lastDetentAt = now;
@@ -1227,146 +1256,37 @@ void timerTick() {
   if (strcmp(l, shownStatus)) paintTimerLine();
 }
 
-// ------------------------------------------------------------------ reminders
-// One at a time: the time big on the left, the day at its foot on the right,
-// the text under them in 3x bold when it fits three lines, else 2x.
-void drawRemind() {
-  gfx::clear(gfx::WHITE);
-  uint8_t n = Remind::count();
-  if (rmSel >= n) rmSel = n ? (uint8_t)(n - 1) : 0;
-  if (!n) rmAsk = false;
-  char right[16];
-  snprintf(right, sizeof(right), "%u of %u", (unsigned)(rmSel + 1), (unsigned)n);
-  ui::topBar("Reminders", rmAsk ? "Delete it?" : n > 1 ? right : nullptr);
-  paintBarTime();
-  if (!n) {
-    // Hold 1 here asks the Assistant, listening at once (2026-12-15).
-    gfx::textBCenter(SCREEN_W / 2, CONTENT_Y + 34, "No reminders", 3, gfx::BLACK);
-    gfx::textCenter(SCREEN_W / 2, CONTENT_Y + 84, "Hold 1 and say", 2, gfx::BLACK);
-    gfx::textBCenter(SCREEN_W / 2, CONTENT_Y + 110, "\"Remind me at 5", 2, gfx::BLACK);
-    gfx::textBCenter(SCREEN_W / 2, CONTENT_Y + 132, "to call Ali\"", 2, gfx::BLACK);
-    ui::keys(nullptr, "Back", "Desktop", "Talk");
-    return;
-  }
-  uint32_t at = Remind::at(rmSel);
-  char hm[8], day[16], prev[6] = {};
-  if (Clock::localValid()) {
-    Remind::timeStr(at, Clock::utcOffset(), hm, sizeof(hm));
-    Remind::dayStr(at, Clock::epoch(), Clock::utcOffset(), day, sizeof(day));
-  } else {
-    strlcpy(hm, "--:--", sizeof(hm));
-    strlcpy(day, "Sync time", sizeof(day));
-  }
-  int16_t x = PAD_X - gfx::textDiffInset(RM_SCALE, false);
-  gfx::textDiff(x, RM_TIME_Y, hm, prev, (uint8_t)strlen(hm), RM_SCALE, gfx::BLACK, gfx::WHITE, COLON);
-  // The day's foot on the figures' foot.
-  gfx::textB(SCREEN_W - PAD_X - gfx::textBW(day, 3), RM_TIME_Y + 7 * RM_SCALE - 21, day, 3, gfx::BLACK);
-
-  const char* t = Remind::text(rmSel);
-  char line[RM_LINE_CAP + 1];
-  const int16_t w = SCREEN_W - 2 * PAD_X;
-  auto adv3 = [](char c) { return gfx::charW(c, 3, true); };
-  auto adv2 = [](char c) { return gfx::charW(c, 2, true); };
-  size_t pos = 0;
-  uint8_t lines = 0;
-  while (t[pos]) { pos = AssistantText::lineW(t, pos, line, RM_LINE_CAP, w, adv3); ++lines; }
-  bool big = lines <= 3;
-  pos = 0;
-  for (uint8_t r = 0; r < 4 && t[pos]; r++) {
-    pos = big ? AssistantText::lineW(t, pos, line, RM_LINE_CAP, w, adv3)
-              : AssistantText::lineW(t, pos, line, RM_LINE_CAP, w, adv2);
-    gfx::textB(PAD_X, RM_TEXT_Y + r * (big ? 30 : 22), line, big ? 3 : 2, gfx::BLACK);
-  }
-  if (rmAsk) ui::keys("Delete", "Cancel", "Desktop");
-  else       ui::keys(n > 1 ? "Next" : nullptr, "Back", "Desktop", "Delete");
-}
-
-bool remindEvent(const Event& e) {
-  uint8_t n = Remind::count();
-  if (rmAsk) {
-    switch (e.type) {
-      case EV_SELECT:
-        if (Remind::remove(rmSel) != Remind::OK) {
-          Buzzer::sfx(SFX_DENY);
-          ui::topBar("Delete failed");
-          return true;  // keep Delete / Cancel available
-        }
-        rmAsk = false;
-        Buzzer::sfx(SFX_SELECT);
-        drawRemind();
-        return true;
-      case EV_BACK:
-      case EV_ENC:                    // the wheel keeps it too, and turns no page
-        rmAsk = false;
-        Buzzer::sfx(SFX_BACK);
-        drawRemind();
-        return true;
-      case EV_SELECT_LONG:
-        return true;
-      default:
-        return false;
-    }
-  }
-  if (e.type == EV_SELECT) {
-    if (n < 2) { Buzzer::sfx(SFX_DENY); return true; }
-    rmSel = (uint8_t)((rmSel + 1) % n);
-    Buzzer::sfx(SFX_TICK);
-    drawRemind();
-    return true;
-  }
-  if (e.type == EV_SELECT_LONG) {
-    if (!n) {
-      // Back from the Assistant lands here again, with what it added.
-      OS::listen();
-      return true;
-    }
-    rmAsk = true;
-    Buzzer::sfx(SFX_SELECT);
-    drawRemind();
-    return true;
-  }
-  return false;
-}
-
 // ------------------------------------------------------------------ app
 void draw() {
   if (page == P_WATCH) drawWatch();
   else if (page == P_ALARM) drawAlarm();
   else if (page == P_TIMER) drawTimer();
-  else if (page == P_REMIND) drawRemind();
   else drawClock();
 }
 
 void enter() {
   // Back from a ring screen: the page it came over, as it was left.
   if (!Ring::returning()) {
-    // Otherwise always the digital clock first (or the page the Assistant asked for).
-    page = OS::returningFrom(&app_assistant) ? (uint8_t)P_REMIND : nextPage;
-    clockDigital = true;
-    bandsFace = false;
-    rmSel = 0;
-    // The face's way in plays on opening too (2026-12-16; it was kept for
-    // face changes only). Only on the clock page: on another, the slide to
-    // the clock is its way in, and the reveal's faces would land in the
-    // slide's buffers.
-    intro = page == P_CLOCK;
+    // Otherwise the face Settings > Interface > Clock opens on picks (the
+    // flip clock unless changed), or the page the Assistant asked for.
+    page = nextPage < NPAGES ? nextPage : (uint8_t)P_CLOCK;
+    clockDigital = clockOpenFace == CLOCK_OPEN_FLIP;
+    bandsFace = clockOpenFace == CLOCK_OPEN_BANDS;
   }
+  intro = page == P_CLOCK && !calmMotion;
   nextPage = P_CLOCK;
+  pageWheel.reset();
   full = false;
   editing = E_NONE;
-  rmAsk = false;
   touchedAt = millis();
   if (!bufA) bufA = (uint8_t*)malloc(FACE_BYTES);
   if (!bufB) bufB = (uint8_t*)malloc(FACE_BYTES);
-  if (!bufC) bufC = (uint8_t*)malloc(FACE_BYTES);
   draw();
 }
 void suspendClock() {
-  // Hold the current face, page and any partially entered time. The list
-  // of reminders may change during the alert, so cancel pending deletion.
-  rmAsk = false;
+  // Hold the current face, page and any partially entered time.
   Display::animate(false);
-  haveDial = flipping = sweeping = sliding = revealing = false;
+  haveDial = flipping = sweeping = sliding = prepareReveal = revealing = false;
   sweepMs = 1e9f;
 }
 void resumeClock() {
@@ -1386,18 +1306,61 @@ void leave() {
 
 // One frame of the slide (ui::slideRows: bufA the old page, bufB the new).
 void slideFrame(uint32_t now) {
-  const uint32_t ms = now - slideAt;
+  const uint32_t ms = pageWheel.time(now - slideAt);
   if (ms >= ui::SLIDE_MS) { sliding = false; Display::animate(false); draw(); return; }
-  const int16_t x = ui::slideX(ms, slideDir);
-  ui::slideRows(bufA, bufB, slideDir, x, slideBar);
+  ui::SectionSlide slide(bufA,bufB,slideDir,ms);
+  const int end=ui::contentBottom();
+  if (page == P_CLOCK) {
+    if (clockDigital) {
+      Card c[3]; cards(c);
+      int split = c[2].y - ROW_GAP/2;
+      slide.part((slideDir>0 ? 0 : 2)*STEP,0,split,0,SCREEN_W/2);
+      slide.part((slideDir>0 ? 2 : 0)*STEP,0,split,SCREEN_W/2,SCREEN_W);
+      slide.part(4*STEP,split,end);
+    } else if (bandsFace) slide.part(0,0,end);
+    else {
+      // The numerals come in a row at a time, top first.
+      const int third = faceH() / 3;
+      slide.part(0,0,third);
+      slide.part(STEP,third,2*third);
+      slide.part(2*STEP,2*third,end);
+    }
+  } else {
+    slide.hold(0,CONTENT_Y);            // the top bar stays put, as the key bar does
+    int split = page==P_WATCH ? lapY() : alLineY()-2;
+    slide.part(2*STEP,CONTENT_Y,split);
+    if (page==P_WATCH) {
+      for (int i=0; i<LAP_ROWS; ++i)
+        slide.part((3+i)*STEP,split+i*LAP_H,i+1==LAP_ROWS ? end : split+(i+1)*LAP_H);
+    } else slide.part(4*STEP,split,end);
+  }
+  const int16_t x = slide.offset(0);
   // Coming onto the bands, the overshoot would show the white past their cut
   // ends: once the old page is gone, draw the face itself shifted, the bands
   // running on off the panel. Its masks go in bufA (the old page, done with).
   if (page == P_CLOCK && !clockDigital && bandsFace && x * slideDir < 0 && bufA) {
     if (slotBase != bufA) { slotBase = bufA; slotsValid = false; }
     bandsDX = x;
+    noLayer = true;
     paintBands(Clock::secondOfDay());
+    noLayer = false;
     bandsDX = 0;
+  }
+  // The hands or the line, on their own, a beat behind the face they belong
+  // to: coming in, and going out (the old page's, a screen's width back).
+  if (layerTo || layerFrom) {
+    int16_t lx = slide.offset(LAYER_ORDER);
+    // The bands' line trails its rings by a third of the hands' lag: a thin
+    // line the height of the face, whipping past on its own, was jarring
+    // (2026-12-16).
+    if (bandsFace) lx = (int16_t)lroundf(x + (lx - x) * BANDS_LAG);
+    const int16_t at = layerTo ? lx : (int16_t)(lx - slideDir * SCREEN_W);
+    if (at > -SCREEN_W && at < SCREEN_W) {
+      layerTop = page == P_CLOCK ? 0 : CONTENT_Y;   // the new page's top bar stays over them
+      if (bandsFace) bandsLine((int16_t)(SCREEN_W / 2 + at));
+      else handsAt(at, Clock::secondOfDay());
+      layerTop = 0;
+    }
   }
 }
 
@@ -1406,7 +1369,7 @@ void nextFace() {
   if (clockDigital) { clockDigital = false; bandsFace = false; }
   else if (!bandsFace) bandsFace = true;
   else { bandsFace = false; clockDigital = true; }
-  intro = true;
+  intro = !calmMotion;
 }
 
 bool event(const Event& e) {
@@ -1421,24 +1384,36 @@ bool event(const Event& e) {
   }
   if (page == P_ALARM && alarmEvent(e, now)) return true;
   if (page == P_TIMER && timerEvent(e, now)) return true;
-  if (page == P_REMIND && remindEvent(e)) return true;
   switch (e.type) {
     case EV_ENC: {
       // The pages go round (2026-12-16, as everything paged sideways does):
       // past the last is the first again, the slide still the wheel's way.
       int16_t n = (int16_t)((page + (e.v > 0 ? 1 : NPAGES - 1)) % NPAGES);
       Buzzer::sfx(SFX_TICK);
-      if (!bufA || !bufB) { page = (uint8_t)n; draw(); return true; }
+      if (!bufA || !bufB || calmMotion) { page = (uint8_t)n; draw(); return true; }
       // The screen as it stands, then the new page drawn whole, then the
       // slide between them. (No way-in animation: the slide is the way in.)
-      if (sliding) { sliding = false; draw(); }
+      pageWheel.turn(e.v, now);
+      sliding = false;  // retain the exact frame under the wheel
+      // A face with hands or a line is kept without them: the slide moves
+      // them on their own (see slideFrame).
+      layerFrom = page == P_CLOCK && !clockDigital;
+      layerTo = n == P_CLOCK && !clockDigital;
+      if (layerFrom) {
+        noLayer = true;
+        if (bandsFace) paintBands(Clock::secondOfDay()); else paintFace(Clock::secondOfDay(), false);
+        noLayer = false;
+      }
       ui::takeScreen(bufA);
       page = (uint8_t)n;
+      noLayer = layerTo;
+      keepDial = false;
       draw();
+      keepDial = true;
+      noLayer = false;
       ui::takeScreen(bufB);
-      slideBar = ui::bothBarred(bufA, bufB);
       flipping = sweeping = false;
-      revealing = false;
+      prepareReveal = revealing = false;
       haveDial = false;
       sliding = true;
       Display::animate(true);
@@ -1488,11 +1463,6 @@ bool event(const Event& e) {
 void tick(uint32_t now) {
   if (sliding) { slideFrame(now); return; }
   if (page == P_TIMER) { timerTick(); return; }
-  if (page == P_REMIND) {
-    // The day words and the bar's time move on with the minute.
-    if (Clock::minuteOfDay() != shownBarMin && !rmAsk) drawRemind();
-    return;
-  }
   if (page == P_ALARM) {
     if (Clock::minuteOfDay() != shownBarMin) paintBarTime();
     // "Rings in ..." counts down a minute at a time; repaint when it changes.
@@ -1508,7 +1478,8 @@ void tick(uint32_t now) {
     if (running) { Input::markActivity(); paintTime(nowElapsed(now)); }
     return;
   }
-  if (!full && now - touchedAt >= FULL_MS) { full = true; drawClock(); return; }
+  if (alwaysOnClock) Input::markActivity();  // only the clock face, never override manual sleep
+  if (!hideKeyHints && !full && fullMs() && now - touchedAt >= fullMs()) { full = true; drawClock(); return; }
   if (clockDigital && revealing) { revealFrame(now); return; }   // the way in first
   if (clockDigital) flipTick(now);
   int32_t sec = Clock::secondOfDay();

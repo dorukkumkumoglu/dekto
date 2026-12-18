@@ -36,7 +36,7 @@ namespace {
 // ------------------------------------------------------------------ layout
 constexpr int16_t KB_COLS = 16, KB_ROWS = 6;
 constexpr int16_t KEY_W = SCREEN_W / KB_COLS;      // 25
-constexpr int16_t KEY_H = 21;
+inline int16_t keyH() { return hideKeyHints ? 26 : 21; }
 constexpr int16_t KB_Y  = 80;                      // 80 + 6*21 = 206, clear of the key bar
 constexpr uint8_t NKEYS = KB_COLS * KB_ROWS;       // 96
 
@@ -93,7 +93,7 @@ int16_t accelerated(int8_t v) {
 }
 
 int16_t keyX(uint8_t i) { return (int16_t)(i % KB_COLS) * KEY_W; }
-int16_t keyY(uint8_t i) { return KB_Y + (int16_t)(i / KB_COLS) * KEY_H; }
+int16_t keyY(uint8_t i) { return KB_Y + (int16_t)(i / KB_COLS) * keyH(); }
 
 // ------------------------------------------------------------------ field
 void drawField() {
@@ -123,7 +123,7 @@ void drawField() {
 // up 'm', 'w' and '%', and the one thing a key must be is unambiguous.
 void drawKey(uint8_t i) {
   int16_t cx = keyX(i), cy = keyY(i);
-  gfx::fillRect(cx, cy, KEY_W, KEY_H, gfx::WHITE);
+  gfx::fillRect(cx, cy, KEY_W, keyH(), gfx::WHITE);
 
   if (i == K_SPACE) {                       // a space bar, drawn as one
     gfx::vline(cx + 6,  cy + 9, 7, gfx::BLACK);
@@ -134,7 +134,7 @@ void drawKey(uint8_t i) {
     // arrowhead would read as one more character ('>' sits in the same row);
     // a solid key reads as the emphasised one, which is what the ringed
     // default button does everywhere else in the OS.
-    gfx::fillRect(cx + 1, cy + 1, KEY_W - 2, KEY_H - 3, gfx::BLACK);
+    gfx::fillRect(cx + 1, cy + 1, KEY_W - 2, keyH() - 3, gfx::BLACK);
     for (int16_t k = 0; k < 6; k++) gfx::hline(cx + 9, cy + 4 + k,  k + 1, gfx::WHITE);
     for (int16_t k = 0; k < 6; k++) gfx::hline(cx + 9, cy + 10 + k, 6 - k, gfx::WHITE);
   } else {
@@ -145,8 +145,8 @@ void drawKey(uint8_t i) {
   // Selection is XOR of the whole cell, as it is everywhere else in the OS.
   // Inset by one so two adjacent cells never look like one long bar, and short
   // of the rule so the lattice survives.
-  if (i == sel) gfx::invertRect(cx + 1, cy + 1, KEY_W - 2, KEY_H - 3);
-  gfx::hline(cx, cy + KEY_H - 1, KEY_W, gfx::BLACK);
+  if (i == sel) gfx::invertRect(cx + 1, cy + 1, KEY_W - 2, keyH() - 3);
+  gfx::hline(cx, cy + keyH() - 1, KEY_W, gfx::BLACK);
 }
 
 void drawKeys() { for (uint8_t i = 0; i < NKEYS; i++) drawKey(i); }

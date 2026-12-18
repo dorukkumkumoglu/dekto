@@ -7,8 +7,10 @@ enum State : uint8_t { IDLE, RECORDING, TRANSCRIBING, THINKING, STREAMING, READY
                        SEARCHING };   // the model is searching the web, before it writes
 // CHAT is a conversation turn. NOTE is dictation for the Notes app: the
 // transcript is the note, sent to the model only when it is too long and has to
-// be condensed. A NOTE turn never touches the chat history and never saves
-// anything itself; the caller reads note() and decides where it goes.
+// be condensed, or when it may say when to be reminded (AssistantText::
+// mentionsTime), which the model then gives apart from the words. A NOTE turn
+// never touches the chat history and never saves anything itself; the caller
+// reads note() and noteAt() and decides where it goes.
 enum Mode : uint8_t { CHAT, NOTE };
 void begin();
 void tick(uint32_t now);           // capture, worker completion, USB provisioning
@@ -33,6 +35,7 @@ const char* question();
 uint32_t revision();             // changes when main-task text changes
 const char* error();              // fixed, credential-free messages
 const char* note();               // NOTE turn, READY: the dictated note, uncleaned
+uint32_t noteAt();                // NOTE turn, READY: when to remind, UTC epoch; 0 if no time was said
 void dismiss();                   // idle NOTE turn: forget it; chat history untouched
 // A chat turn that asked to open something (open_app): its Launch index, once,
 // and the Weather city it named; -1 when there is none.

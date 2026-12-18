@@ -48,10 +48,10 @@ const Note REMIND_RING[] = {
 constexpr uint8_t TIME_S = 14;                    // the 140 px numerals, 98 px figures
 constexpr int16_t COLON = 4;                      // the clock screens' colon tracking
 // Centred between the bar's shadow and the key bar.
-constexpr int16_t TIME_Y = CONTENT_Y + (KEYS_TOP - CONTENT_Y - 7 * TIME_S) / 2;
+inline int16_t timeY() { return CONTENT_Y + ((hideKeyHints ? SCREEN_H : KEYS_TOP) - CONTENT_Y - 7 * TIME_S) / 2; }
 // The timer's figures leave room for a line under them.
 constexpr int16_t LINE_GAP = 14;
-constexpr int16_t TIMER_Y = CONTENT_Y + (KEYS_TOP - CONTENT_Y - 7 * TIME_S - LINE_GAP - 14) / 2;
+inline int16_t timerY() { return CONTENT_Y + ((hideKeyHints ? SCREEN_H : KEYS_TOP) - CONTENT_Y - 7 * TIME_S - LINE_GAP - 14) / 2; }
 // A reminder's text: 3x bold when it fits three lines, else 2x.
 constexpr int16_t TEXT_W = SCREEN_W - 2 * PAD_X;
 constexpr uint8_t LINE_CAP = 80;
@@ -88,14 +88,14 @@ void bigFigures(const char* t, int16_t y) {
 void paintAlarm() {
   char t[8];
   Alarm::timeStr(Alarm::ringMinute(), t, sizeof(t));
-  bigFigures(t, TIME_Y);
+  bigFigures(t, timeY());
 }
 
 void paintTimer() {
   char t[8];
   Timer::figures(Timer::rang() * 1000UL, t, sizeof(t));
-  bigFigures(t, TIMER_Y);
-  gfx::textBCenter(SCREEN_W / 2, TIMER_Y + 7 * TIME_S + LINE_GAP, "Time is up", 2, gfx::BLACK);
+  bigFigures(t, timerY());
+  gfx::textBCenter(SCREEN_W / 2, timerY() + 7 * TIME_S + LINE_GAP, "Time is up", 2, gfx::BLACK);
 }
 
 // The text centred line by line, the block centred over "Set for 9:30".
@@ -114,7 +114,7 @@ void paintRemind() {
   }
   const int16_t pitch = big ? 30 : 22, ink = big ? 21 : 14, under = 18;
   int16_t blockH = (int16_t)((lines ? lines - 1 : 0) * pitch + ink + under + 14);
-  int16_t y = CONTENT_Y + (KEYS_TOP - CONTENT_Y - blockH) / 2;
+  int16_t y = CONTENT_Y + ((hideKeyHints ? SCREEN_H : KEYS_TOP) - CONTENT_Y - blockH) / 2;
   pos = 0;
   for (uint8_t r = 0; r < lines && t[pos]; r++) {
     pos = big ? AssistantText::lineW(t, pos, line, LINE_CAP, TEXT_W, adv3)

@@ -933,11 +933,13 @@ void render() {
 
 }  // namespace
 
-void still(int16_t cx, int16_t floorY, float scale, StillFace face, float lookX, float lookY) {
+void still(int16_t cx, int16_t floorY, float scale, StillFace face, float lookX, float lookY,
+           float squash, float lift) {
   Frame f;
   f.scale = scale;
   f.lookX = lookX; f.lookY = lookY;
-  static const uint8_t EYES[] = { E_HAPPY, E_OPEN, E_BLINK, E_WIDE, E_FLAT, E_SMILE };
+  f.squash = squash; f.lift = lift;
+  static const uint8_t EYES[] = { E_HAPPY, E_OPEN, E_BLINK, E_WIDE, E_FLAT, E_SMILE, E_CROSS };
   f.eyes = face < sizeof(EYES) ? EYES[face] : (uint8_t)E_HAPPY;
   body(f, cx, floorY, 1000, 1000);
 }

@@ -66,7 +66,8 @@ float scrollFrom = 0;
 float scrollVelocity = 0; // pixels per animation duration, preserved on retarget
 float arriveVelocity = 0; // the same units: how fast it reaches the middle
 uint32_t scrollAt = 0;
-constexpr uint32_t SCROLL_MS = 220;
+uint32_t scrollDuration = 220;
+ui::Wheel deskWheel;
 constexpr float    ARRIVE_PX_S = 160;               // a ~3 px overshoot
 constexpr float    BOUNCE_W = 31, BOUNCE_Z = 0.5f;  // a stiff spring that rings once
 constexpr float    BOUNCE_WD = BOUNCE_W * 0.8660254f, BOUNCE_DECAY = BOUNCE_W * BOUNCE_Z;
@@ -74,39 +75,39 @@ constexpr uint32_t BOUNCE_MS = 220;                 // under half a pixel by the
 bool selecting = false;
 bool titleDirty = false;
 
-float bounceV0() { return arriveVelocity * 1000.0f / SCROLL_MS; }   // px/s
+float bounceV0() { return arriveVelocity * 1000.0f / scrollDuration; }   // px/s
 
 float scrollPosition(uint32_t now) {
   uint32_t elapsed = now - scrollAt;
-  if (elapsed < SCROLL_MS) {
-    float t = (float)elapsed / SCROLL_MS;
+  if (elapsed < scrollDuration) {
+    float t = (float)elapsed / scrollDuration;
     return (2*t*t*t - 3*t*t + 1)*scrollFrom + (t*t*t - 2*t*t + t)*scrollVelocity
          + (t*t*t - t*t)*arriveVelocity;
   }
-  elapsed -= SCROLL_MS;
+  elapsed -= scrollDuration;
   if (elapsed >= BOUNCE_MS || arriveVelocity == 0) return 0;
   float tau = elapsed / 1000.0f;
   return bounceV0() / BOUNCE_WD * expf(-BOUNCE_DECAY * tau) * sinf(BOUNCE_WD * tau);
 }
 float scrollSpeed(uint32_t now) {    // per animation duration, like scrollVelocity
   uint32_t elapsed = now - scrollAt;
-  if (elapsed < SCROLL_MS) {
-    float t = (float)elapsed / SCROLL_MS;
+  if (elapsed < scrollDuration) {
+    float t = (float)elapsed / scrollDuration;
     return (6*t*t - 6*t)*scrollFrom + (3*t*t - 4*t + 1)*scrollVelocity
          + (3*t*t - 2*t)*arriveVelocity;
   }
-  elapsed -= SCROLL_MS;
+  elapsed -= scrollDuration;
   if (elapsed >= BOUNCE_MS || arriveVelocity == 0) return 0;
   float tau = elapsed / 1000.0f;
   float v = bounceV0() * expf(-BOUNCE_DECAY * tau) *
             (cosf(BOUNCE_WD * tau) - BOUNCE_DECAY / BOUNCE_WD * sinf(BOUNCE_WD * tau));
-  return v * SCROLL_MS / 1000.0f;
+  return v * scrollDuration / 1000.0f;
 }
 // Rounded, not truncated: the bounce is a few pixels either side of zero.
 int16_t offsetAt(uint32_t now) { return (int16_t)lroundf(scrollPosition(now)); }
 bool moving(uint32_t now) {
   if (scrollFrom == 0 && scrollVelocity == 0 && arriveVelocity == 0) return false;
-  return now - scrollAt < SCROLL_MS + (arriveVelocity != 0 ? BOUNCE_MS : 0);
+  return now - scrollAt < scrollDuration + (arriveVelocity != 0 ? BOUNCE_MS : 0);
 }
 void stopScroll() {
   deskOffset = 0;
@@ -202,6 +203,7 @@ void drawName() {
 
 void enter() {
   hintOn = false;
+  deskWheel.reset();
   stopScroll();
   selecting = titleDirty = false;
   gfx::clear(gfx::WHITE);
@@ -220,6 +222,10 @@ void move(int8_t d) {
   uint32_t now = millis();
   float speed = scrollSpeed(now);
   float next = scrollPosition(now) + d * Desk::SPACING;
+  deskWheel.turn(d, now);
+  uint32_t duration = 2200 / (10 + 2*deskWheel.speed);
+  speed *= (float)duration / scrollDuration;
+  scrollDuration = duration;
   // Bound a coalesced fast turn without changing its selected app.
   scrollFrom = next < -2 * Desk::SPACING ? -2 * Desk::SPACING :
                (next > 2 * Desk::SPACING ? 2 * Desk::SPACING : next);
@@ -231,7 +237,7 @@ void move(int8_t d) {
   // It arrives moving toward the middle, in proportion to how far it came: a
   // whole object's slide overshoots the full ~3 px, a nudge back barely does.
   float k = fabsf(scrollFrom) / Desk::SPACING;
-  arriveVelocity = -copysignf(ARRIVE_PX_S * SCROLL_MS / 1000.0f * (k < 1 ? k : 1), scrollFrom);
+  arriveVelocity = -copysignf(ARRIVE_PX_S * scrollDuration / 1000.0f * (k < 1 ? k : 1), scrollFrom);
   deskOffset = (int16_t)scrollFrom;
   scrollAt = now;
   titleDirty = true;
@@ -265,6 +271,7 @@ bool event(const Event& e) {
       Buzzer::sfx(SFX_DENY);
       return true;
     case EV_HOME:                       // already home: say what 3 does here
+      if (hideKeyHints) return true;
       hintOn = true;
       hintAt = millis();
       Buzzer::sfx(SFX_TICK);

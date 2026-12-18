@@ -9,6 +9,7 @@
 // app's, all 400x240 of it.
 #pragma once
 #include "gfx.h"
+#include "settings.h"
 
 namespace ui {
 
@@ -93,9 +94,13 @@ void deepShadow(int16_t x, int16_t y, int16_t w, int16_t h);
 // the 23 px row size (gfx scale ROW_S), caps ROW_TEXT_DY below the row top.
 // Bar titles and the launcher's names are a step smaller, MENU_S (22 px).
 constexpr int16_t ROW_H = 35;   // 5 rows fit between the bar's shadow and the key bar
+inline int16_t contentBottom() { return hideKeyHints ? SCREEN_H : KEYS_SLIM; }
+inline uint8_t listRows() { return hideKeyHints ? 6 : 5; }
+inline int16_t extraHeight() { return contentBottom() - KEYS_SLIM; }
 constexpr float   MENU_S = 2.4f;
 constexpr float   ROW_S = 2.7f;
-constexpr int16_t ROW_TEXT_DY = 7;
+constexpr int16_t RULE_H = 2, ROW_GAP = 12;
+constexpr int16_t ROW_TEXT_DY = (ROW_H - RULE_H - 19) / 2;
 // A label or value in the menu size, its caps ROW_TEXT_DY into the row at y.
 void rowText(int16_t x, int16_t y, const char* s);
 int16_t rowTextW(const char* s);
@@ -109,7 +114,7 @@ void rowMore(int16_t y, const char* label, const char* value, bool selected);
 void rowDim(int16_t y);
 // The end of every list row, for screens that draw their own content: inverts
 // the band if selected, then rules it off with a full-width 2 px line.
-constexpr int16_t RULE_H = 2;
+
 void rowEnd(int16_t y, bool selected);
 // An on/off switch, 45x25: a 2 px frame with a square knob, off at the
 // left on white, on at the right on black. `ms` is how long ago it was
@@ -150,12 +155,45 @@ extern RowFx rowFx;
 // slide under it. A changed value rolls in from the side the wheel turned,
 // and a flipped switch slides over. Call tick() every frame; it draws only while
 // something moves, and only the rows the motion crosses.
+// Each control owns its cadence. A reversal always starts with one detent.
+struct Wheel {
+  uint32_t last = 0;
+  int8_t direction = 0;
+  uint8_t speed = 0;
+  void reset() { direction = 0; speed = 0; }
+  int16_t turn(int16_t d, uint32_t now, bool longList = false) {
+    int8_t sign = d > 0 ? 1 : -1;
+    if (direction == sign && now-last < wheelSpinMs()) {
+      if (speed < 3) ++speed;
+    } else speed = 0;
+    last = now;
+    direction = sign;
+    if (d != sign) return d;  // already coalesced
+    if (longList && speed >= 2) return d * (speed == 3 ? 3 : 2);
+    return wheelSpeed == WHEEL_QUICK && speed ? 2*d : d;
+  }
+  uint32_t time(uint32_t ms) const { return ms * (10 + 3*speed) / 10; }
+  float curl() const { return 1.f - .08f*speed; }
+};
+
 struct List {
+  Wheel wheel;
+  uint8_t pace = 0;
+  float tailOff = 0, bandVelocity = 0, scrollVelocity = 0;
+  uint32_t travel(uint32_t ms) const { return ms * (10 + 3*pace) / 10; }
   int16_t y0 = CONTENT_Y;         // top of the first visible row
   uint8_t visible = 5;
   uint8_t count = 0;
   void  (*row)(uint8_t idx, int16_t y) = nullptr;
   uint8_t sel = 0, top = 0;
+  // A list may dress its rows itself (Notes' stack of sheets, 2026-12-16):
+  // `backdrop` paints behind them in place of white, `overhang` is how far a
+  // row draws past its foot (under the next row, drawn after it), and with
+  // `band` off there is no inverted band: the rows show the selection
+  // themselves, from bandSpan.
+  void  (*backdrop)(int16_t top, int16_t bottom) = nullptr;
+  int16_t overhang = 0;
+  bool    band = true;
 
   void setCount(uint8_t n);       // clamps sel and top; no motion
   void stop();                    // drop any motion in flight
@@ -224,6 +262,19 @@ bool bothBarred(const uint8_t* a, const uint8_t* b);
 // Where the new page is, `ms` in: px from home, on the `dir` side (+1: it
 // comes in from the right).
 int16_t slideX(uint32_t ms, int8_t dir);
+// In-app pages leave together and enter one element at a time.
+struct SectionSlide {
+  const uint8_t* page;
+  int8_t dir;
+  uint32_t ms;
+  SectionSlide(const uint8_t* from, const uint8_t* to, int8_t direction, uint32_t elapsed);
+  // `order` may be fractional: a smaller step between parts (Weather's).
+  int16_t offset(float order) const;
+  void part(float order, int top, int bottom, int left=0, int right=SCREEN_W) const;
+  // Rows top..bottom are the new page's at once, as the key bar is: the top
+  // bar's words and rule do not slide (2026-12-16).
+  void hold(int top, int bottom) const;
+};
 // The frame: each row the two screens side by side, white past both ends,
 // the screen a byte-shifted window on them. With `keepBar` the rule and its
 // shadow rows are the new screen's, unmoved. A row solid black on both

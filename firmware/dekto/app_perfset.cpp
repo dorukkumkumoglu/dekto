@@ -11,7 +11,7 @@
 //
 // No cap lets frames go out as fast as they are drawn, and VCOM flips once
 // a frame, so past 60 fps the panel is driven past its 60 Hz VCOM rating.
-#include "apps.h"
+#include "resetrow.h"
 #include "gfx.h"
 #include "ui.h"
 #include "icons.h"
@@ -22,10 +22,11 @@
 
 namespace {
 
-enum : uint8_t { R_FPS, R_CPU, R_OC, NROWS };
+enum : uint8_t { R_FPS, R_CPU, R_OC, R_RESET, NROWS };
 
 bool    editing = false;
 ui::List list;
+ResetRow resetRow;
 
 const char* fpsName(uint8_t f) {
   return f == FPS_30 ? "30 fps" : f == FPS_UNLIMITED ? "Unlimited" : "60 fps";
@@ -35,6 +36,7 @@ void drawRow(uint8_t i, int16_t y) {
   const bool edit = editing && i == list.sel;
   char v[16];
   switch (i) {
+    case R_RESET: ui::row(y, "Reset to defaults", "", false, false); break;
     case R_FPS:
       ui::row(y, "Frame rate", fpsName(perfFps), false, edit);
       if (!perfPanelOc) ui::rowDim(y);
@@ -54,6 +56,7 @@ void apply() {
 }
 
 void enter() {
+  resetRow.ask.shut();
   gfx::clear(gfx::WHITE);
   ui::topBar("Performance");
   editing = false;
@@ -65,7 +68,7 @@ void enter() {
   ui::keys("Select", "Back", "Desktop");
 }
 
-void tick(uint32_t now) { list.tick(now); }
+void tick(uint32_t now) { resetRow.tick(list, now, enter); }
 
 void leave() { settingsSaveNow(); }
 
@@ -83,7 +86,15 @@ bool adjust(uint8_t row, int8_t d) {
   return true;
 }
 
+void resetDefaults() {
+  perfFps = FPS_60;
+  perfCpu = PERF_CPU_COUNT - 1;
+  perfPanelOc = true;
+  apply();
+}
+
 bool event(const Event& e) {
+  if (resetRow.handle(e, list, resetDefaults, enter)) return true;
   switch (e.type) {
     case EV_ENC:
       if (editing) {

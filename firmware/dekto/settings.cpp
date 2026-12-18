@@ -36,6 +36,7 @@ uint16_t timerSec = 5 * 60;
 uint8_t perfFps = FPS_60;
 uint8_t perfCpu = PERF_CPU_COUNT - 1;      // 240 MHz, as before the setting
 bool    perfPanelOc = true;
+// The Interface settings themselves live in ui.cpp, beside what reads them.
 
 uint32_t perfFrameMs() {
   return perfFps == FPS_30 ? 33 : perfFps == FPS_UNLIMITED ? 0 : ANIM_FLUSH_MS;
@@ -46,8 +47,18 @@ static uint32_t dirtyAt = 0;
 
 void settingsLoad() {
   prefs.begin("hh", true);
-  Settings tmp;
-  size_t n = prefs.getBytes("cfg", &tmp, sizeof(tmp));
+  // A9 inserted an extra 32-bit score before the metronome settings.
+  // Accept that layout once and save back in the original A8 format.
+  uint8_t bytes[sizeof(Settings) + 4];
+  size_t n = prefs.getBytes("cfg", bytes, sizeof(bytes));
+  constexpr size_t tail = offsetof(Settings, metroBpm);
+  static_assert(tail + 4 == sizeof(Settings));
+  if (n == sizeof(bytes) && bytes[0] == 0xA9) {
+    memcpy(bytes + tail, bytes + tail + 4, 4);
+    bytes[0] = MAGIC;
+    n = sizeof(Settings);
+    settingsMarkDirty();
+  }
   clockDigital = prefs.getBool("clockdig", false);
   uiFont = prefs.getUChar("font", 0);
   alarmMinute = prefs.getUShort("alarmmin", 7 * 60);
@@ -57,9 +68,15 @@ void settingsLoad() {
   perfFps = prefs.getUChar("fps", FPS_60);
   perfCpu = prefs.getUChar("cpu", PERF_CPU_COUNT - 1);
   perfPanelOc = prefs.getBool("paneloc", true);
+  calmMotion = prefs.getBool("calm", false);
+  clockOpenFace = prefs.getUChar("clkopen", CLOCK_OPEN_FLIP);
+  clockFullAfter = prefs.getUChar("clkfull", 1);
+  wheelSpeed = prefs.getUChar("wheelspd", WHEEL_NORMAL);
+  alwaysOnClock = prefs.getBool("clockawake", false);
+  hideKeyHints = prefs.getBool("nokeys", false);
   prefs.end();
-  if (n == sizeof(tmp) && tmp.magic == MAGIC) {
-    cfg = tmp;
+  if (n == sizeof(cfg) && bytes[0] == MAGIC) {
+    memcpy(&cfg, bytes, sizeof(cfg));
     // Volume had six levels until 2026-12-13; it has four now. A blob saved
     // before then holds the old level: map it to the nearest new one, by
     // drive (Faint and Quiet kept theirs, Low and Medium became Medium, Loud
@@ -86,6 +103,12 @@ void settingsSaveNow() {
   saved = saved && prefs.putUChar("fps", perfFps) == 1;
   saved = saved && prefs.putUChar("cpu", perfCpu) == 1;
   saved = saved && prefs.putBool("paneloc", perfPanelOc) == 1;
+  saved = saved && prefs.putBool("calm", calmMotion) == 1;
+  saved = saved && prefs.putUChar("clkopen", clockOpenFace) == 1;
+  saved = saved && prefs.putUChar("clkfull", clockFullAfter) == 1;
+  saved = saved && prefs.putUChar("wheelspd", wheelSpeed) == 1;
+  saved = saved && prefs.putBool("clockawake", alwaysOnClock) == 1;
+  saved = saved && prefs.putBool("nokeys", hideKeyHints) == 1;
   prefs.end();
   dirty = !saved;
   if (!saved) dirtyAt=millis(); // Back off instead of retrying every loop.
@@ -112,6 +135,9 @@ void settingsApply() {
   if (timerSec < 1 || timerSec > 99 * 60 + 59) timerSec = 5 * 60;
   if (perfFps >= FPS_COUNT) perfFps = FPS_60;
   if (perfCpu >= PERF_CPU_COUNT) perfCpu = PERF_CPU_COUNT - 1;
+  if (clockOpenFace >= CLOCK_OPEN_COUNT) clockOpenFace = CLOCK_OPEN_FLIP;
+  if (clockFullAfter >= FULL_AFTER_COUNT) clockFullAfter = 1;
+  if (wheelSpeed >= WHEEL_COUNT) wheelSpeed = WHEEL_NORMAL;
   if (cfg.idleSec != 0 && cfg.idleSec != 30 && cfg.idleSec != 60 &&
       cfg.idleSec != 120 && cfg.idleSec != 300 && cfg.idleSec != 600) cfg.idleSec = 120;
 

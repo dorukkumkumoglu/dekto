@@ -46,6 +46,7 @@ State current=IDLE;
 // Set by the loop task before the worker starts, read by the worker after.
 Mode turnMode=CHAT;
 char lastNote[256]={};
+uint32_t lastNoteAt=0;
 uint8_t micLevel=0;
 bool ambientOn=false;
 uint8_t ambientLevel=0;
@@ -68,6 +69,7 @@ bool workOK=false;
 // done, judges the limits itself and writes the confirmation.
 char workNote[256];
 bool workNoteSeen=false;
+uint32_t workNoteAt=0;            // a NOTE turn's reminder time, UTC; 0 when none was said
 // The other device tools, carried out the same way: weather_city calls (one
 // per city; parallel calls are allowed so "add Rome and Oslo" is one turn) and
 // one open_app. Applied on the loop task after done; the city list in the
@@ -565,6 +567,8 @@ bool streamEvent(const char* data,void* context) {
       // Over-long text is kept long (up to the buffer) so the loop task can
       // refuse it by length rather than save a silently clipped note.
       strlcpy(workNote,note?note:"",sizeof(workNote));
+      const char* when=stringAt(args.p,"time");
+      workNoteAt=when && when[0]?Remind::parse(when,Clock::utcOffset()):0;
       workNoteSeen=true;
     }
     if (kind && name && !strcmp(kind,"function_call") && !strcmp(name,"weather_city") && workCityCount<CITY_OPS) {
@@ -1094,7 +1098,8 @@ bool addMessage(cJSON* input,const char* role,const char* text) {
 }
 // The limit is stated to the model from Notes::TEXT_MAX, but not trusted: a
 // model counts characters badly, and Notes::add() refuses what does not fit.
-bool addNoteTool(cJSON* req) {
+// With `withTime` (a NOTE turn) it also asks when to remind, as add_reminder does.
+bool addNoteTool(cJSON* req,bool withTime=false) {
   char what[200],field[160];
   snprintf(what,sizeof(what),"Save a short note to the device's Notes app. Only when the user "
     "asks to note, write down or remember something. At most %u characters.",
@@ -1111,6 +1116,15 @@ bool addNoteTool(cJSON* req) {
   cJSON* required=cJSON_AddArrayToObject(params,"required");
   cJSON* name=cJSON_CreateString("text");
   if (!name || !cJSON_AddItemToArray(required,name)) { cJSON_Delete(name); return false; }
+  if (withTime) {
+    cJSON* time=cJSON_AddObjectToObject(props,"time");
+    cJSON* tname=cJSON_CreateString("time");
+    if (!time || !tname || !cJSON_AddItemToArray(required,tname)) { cJSON_Delete(tname); return false; }
+    if (!cJSON_AddStringToObject(time,"type","string") ||
+        !cJSON_AddStringToObject(time,"description","When to remind, in local time: YYYY-MM-DD HH:MM, "
+          "24-hour, such as 2026-12-15 09:30. Work it out from the current local date and time; for "
+          "\"in 20 minutes\", add to the current time. An empty string if no time was said.")) return false;
+  }
   return cJSON_AddStringToObject(tool,"type","function") &&
     cJSON_AddStringToObject(tool,"name","save_note") &&
     cJSON_AddStringToObject(tool,"description",what) &&
@@ -1177,16 +1191,16 @@ bool addDeviceTools(cJSON* req) {
   if (!p || !(f=addField(p,"action","string","start or cancel")) || !addEnum(f,TIMER_ACTIONS,2) ||
       !addField(p,"seconds","number","For start: the length in whole seconds, 1 to 5999 (99 minutes 59 "
         "seconds). 0 for cancel.")) return false;
-  p=addFunction(req,"add_reminder","Set a reminder: a short text the device shows and rings for at a "
-    "time. Only when the user asks to be reminded of something at a time, or in some time. One call "
-    "per reminder.");
-  if (!p || !addField(p,"text","string","What to remind of, short (up to 60 characters), in the user's "
+  p=addFunction(req,"add_reminder","Set a reminder: saved as a note in the Notes app with a time, "
+    "which the device rings for. Only when the user asks to be reminded of something at a time, or in "
+    "some time. One call per reminder.");
+  if (!p || !addField(p,"text","string","What to remind of, short (up to 100 characters), in the user's "
         "language, without 'remind me to': for example 'Call the bank'.") ||
       !addField(p,"time","string","When, in local time: YYYY-MM-DD HH:MM, 24-hour, such as "
         "2026-12-15 09:30. Work it out from the current local date and time you were given; for "
         "\"in 20 minutes\", add to the current time.")) return false;
-  p=addFunction(req,"remove_reminder","Remove a reminder, by its number in the list of reminders you "
-    "were given. One call per reminder.");
+  p=addFunction(req,"remove_reminder","Take the time off a reminder, by its number in the list of "
+    "reminders you were given; its note stays in Notes. One call per reminder.");
   if (!p || !addField(p,"number","number","The reminder's number in that list, from 1.")) return false;
   static const char* const VOL_ACTIONS[]={"set","up","down","mute","unmute"};
   p=addFunction(req,"set_volume","Change the device's sound volume, or mute or unmute it. Only when "
@@ -1218,14 +1232,15 @@ bool addSearchTool(cJSON* req) {
     cJSON_AddStringToObject(where,"city",SEARCH_CITY) &&
     cJSON_AddStringToObject(where,"timezone",SEARCH_TIMEZONE);
 }
-// `condense` is a NOTE turn whose transcript was too long: no history, its own
-// instructions, and save_note forced rather than offered.
-bool ask(Client& client,char* body,bool condense) {
+// `condense` is a NOTE turn whose transcript was too long or may name a time:
+// no history, its own instructions, and save_note forced rather than offered.
+bool ask(Client& client,char* body,Mode m) {
+  const bool condense=m!=CHAT;
   Json req(cJSON_CreateObject());
   if (!req.p) return false;
   cJSON* input=cJSON_AddArrayToObject(req.p,"input");
   if (!input || !cJSON_AddStringToObject(req.p,"model",MODELS[modelIdx]) ||
-      !cJSON_AddStringToObject(req.p,"instructions",condense?CONDENSE_INSTRUCTIONS:INSTRUCTIONS) ||
+      !cJSON_AddStringToObject(req.p,"instructions",condense?NOTE_INSTRUCTIONS:INSTRUCTIONS) ||
       !cJSON_AddBoolToObject(req.p,"store",false) || !cJSON_AddBoolToObject(req.p,"stream",true) ||
       !cJSON_AddNumberToObject(req.p,"max_output_tokens",MAX_OUTPUT_TOKENS)) return false;
   {
@@ -1234,13 +1249,21 @@ bool ask(Client& client,char* body,bool condense) {
     cJSON* reasoning=cJSON_AddObjectToObject(req.p,"reasoning");
     if (!reasoning || !cJSON_AddStringToObject(reasoning,"effort",REASONING_EFFORT)) return false;
   }
-  if (!addNoteTool(req.p)) return false;
+  if (!addNoteTool(req.p,condense)) return false;
   if (!condense && !addDeviceTools(req.p)) return false;
   if (searchOn && !condense && !addSearchTool(req.p)) return false;
   if (condense) {
     cJSON* choice=cJSON_AddObjectToObject(req.p,"tool_choice");
     if (!cJSON_AddStringToObject(choice,"type","function") ||
         !cJSON_AddStringToObject(choice,"name","save_note")) return false;
+  }
+  if (condense) {
+    // The time a reminder is worked out from.
+    char now[80],d[16],hm[8],iso[20];
+    Clock::dateStr(d,sizeof(d)); Clock::hhmm(hm,sizeof(hm));
+    Remind::isoStr(Clock::epoch(),Clock::utcOffset(),iso,sizeof(iso));
+    snprintf(now,sizeof(now),"Local time now: %s %s (%s).",d,hm,iso);
+    if (!addMessage(input,"developer",now)) return false;
   }
   for (int i=0;i<(condense||!history?0:historyCount);++i) {
     if (!addMessage(input,"user",history[i].question) || !addMessage(input,"assistant",history[i].answer)) return false;
@@ -1282,8 +1305,8 @@ bool ask(Client& client,char* body,bool condense) {
     // second one" work. Changed only on the loop task; a reminder ringing
     // mid-turn can at worst shift the numbers by one, and each entry is read
     // within its own fixed buffer.
-    static char rems[Remind::MAX*(Remind::TEXT_MAX+28)+48];
-    size_t rn=strlcpy(rems,Remind::count()?"Reminders, soonest first:":"Reminders: none.",sizeof(rems));
+    static char rems[Remind::MAX*(Remind::TEXT_MAX+28)+64];
+    size_t rn=strlcpy(rems,Remind::count()?"Reminders (notes with a time), soonest first:":"Reminders: none.",sizeof(rems));
     for (uint8_t i=0;i<Remind::count() && rn<sizeof(rems);++i) {
       char when[20];
       if (Clock::localValid()) Remind::isoStr(Remind::at(i),Clock::utcOffset(),when,sizeof(when));
@@ -1308,7 +1331,7 @@ bool ask(Client& client,char* body,bool condense) {
   return ok && stream.complete;
 }
 void workerRun() {
-  workOK=false; workQuestion[0]=workAnswer[0]=workFinal[0]=workNote[0]=0; workNoteSeen=false;
+  workOK=false; workQuestion[0]=workAnswer[0]=workFinal[0]=workNote[0]=0; workNoteSeen=false; workNoteAt=0;
   workCityCount=0; workLaunch=-1; workLaunchCity[0]=0; workAlarm=NO_ALARM;
   workTimer=NO_TIMER; workRemAddCount=workRemDelCount=0; workVol=VOL_NONE; workVolLevel=-1;
   workFail("Could not process response (format or memory).");
@@ -1377,12 +1400,13 @@ void workerRun() {
     workTiming.transcriptionMs=millis()-requestAt;
     if (haveQuestion && !cancelled.load()) {
       phase.store(THINKING);
-      // Dictation that already fits is the note as spoken: no model call, no
-      // cost, no chance of it being reworded.
+      // Dictation that already fits and names no time is the note as spoken:
+      // no model call, no cost, no chance of it being reworded.
       char fits[Notes::TEXT_MAX+1];
-      if (turnMode==NOTE && Notes::clean(finalQuestion(),fits,sizeof(fits))<=Notes::TEXT_MAX) {
+      if (turnMode==NOTE && Notes::clean(finalQuestion(),fits,sizeof(fits))<=Notes::TEXT_MAX &&
+          !AssistantText::mentionsTime(finalQuestion())) {
         strlcpy(workNote,finalQuestion(),sizeof(workNote)); workNoteSeen=true; workOK=true;
-      } else workOK=ask(client,body,turnMode==NOTE);
+      } else workOK=ask(client,body,turnMode);
     }
   }
   if (body) free(body);
@@ -1540,8 +1564,8 @@ void applyTools() {
       Remind::dayStr(Remind::at((uint8_t)(n-1)),Clock::epoch(),Clock::utcOffset(),day,sizeof(day));
     }
     Remind::Result r=n>=1?Remind::remove((uint8_t)(n-1)):Remind::MISSING;
-    if (r==Remind::OK && !*hm) snprintf(line,sizeof(line),"Removed the reminder.");
-    else if (r==Remind::OK) snprintf(line,sizeof(line),"Removed the reminder for %s %s.",day,hm);
+    if (r==Remind::OK && !*hm) snprintf(line,sizeof(line),"Removed the reminder. Its note stays in Notes.");
+    else if (r==Remind::OK) snprintf(line,sizeof(line),"Removed the reminder for %s %s. Its note stays in Notes.",day,hm);
     else if (r==Remind::MISSING) snprintf(line,sizeof(line),"There is no reminder %d.",(int)n);
     else snprintf(line,sizeof(line),"Could not remove it. %s",Remind::why(r));
     Buzzer::sfx(r==Remind::OK?SFX_SELECT:SFX_DENY,CAT_ALERT);
@@ -1556,7 +1580,7 @@ void applyTools() {
       Remind::dayStr(op.at,Clock::epoch(),Clock::utcOffset(),day,sizeof(day));
       // "today" and "tomorrow" read as words in a sentence; a date as it is.
       if (!strcmp(day,"Today") || !strcmp(day,"Tomorrow")) day[0]=(char)(day[0]-'A'+'a');
-      snprintf(line,sizeof(line),"Reminder set for %s %s.",day,hm);
+      snprintf(line,sizeof(line),"Reminder set for %s %s, in Notes.",day,hm);
     } else if (!op.at) {
       snprintf(line,sizeof(line),"Could not set the reminder. Say a time like tomorrow at 9.");
     } else {
@@ -1703,6 +1727,7 @@ const char* question() { return lastQuestion; }
 const char* error() { return lastError; }
 Mode mode() { return turnMode; }
 const char* note() { return lastNote; }
+uint32_t noteAt() { return lastNoteAt; }
 int8_t takeLaunch(char* city,size_t cap) {
   int8_t i=pendingLaunch;
   pendingLaunch=-1;
@@ -1725,8 +1750,8 @@ void listenAround(bool on) {
   Power::suppress(true);
 }
 void dismiss() {
-  if (busy() || turnMode!=NOTE) return;
-  lastQuestion[0]=lastAnswer[0]=lastNote[0]=lastError[0]=0;
+  if (busy() || turnMode==CHAT) return;
+  lastQuestion[0]=lastAnswer[0]=lastNote[0]=lastError[0]=0; lastNoteAt=0;
   turnMode=CHAT; current=IDLE; ++textRevision;
 }
 uint32_t revision() { return textRevision; }
@@ -1741,7 +1766,7 @@ bool startRecording(Mode m) {
   pendingLaunch=-1;
   if (busy()) return false;
   turnMode=m;
-  lastQuestion[0]=lastAnswer[0]=lastNote[0]=0; ++textRevision;
+  lastQuestion[0]=lastAnswer[0]=lastNote[0]=0; lastNoteAt=0; ++textRevision;
   if (!configured()) { fail("Set my OpenAI key first: Settings, AI, Hotspot API setup."); return false; }
   if (Net::state()!=Net::ONLINE) {
     // Not online is often "not online yet": a wake's auto-join takes a few
@@ -1881,11 +1906,12 @@ void tick(uint32_t now) {
     if (cancelled.load()) { lastQuestion[0]=lastAnswer[0]=0; ++textRevision; current=IDLE; return; }
     if (!workOK) { fail(workError); return; }
     strlcpy(lastQuestion,finalQuestion(),sizeof(lastQuestion));
-    if (turnMode==NOTE) {
+    if (turnMode!=CHAT) {
       // Not saved here and not added to the history: the Notes app owns what
       // happens to it, a new note or a replacement for one.
       if (!workNoteSeen) { fail("Could not make a note of that. Try again."); return; }
       strlcpy(lastNote,workNote,sizeof(lastNote));
+      lastNoteAt=workNoteAt;
       lastAnswer[0]=0; ++textRevision; current=READY; return;
     }
     strlcpy(lastAnswer,workAnswer,sizeof(lastAnswer));

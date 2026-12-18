@@ -41,8 +41,6 @@ bool    editing = false;
 enum Confirm : uint8_t { C_NONE, C_REMOVE, C_RESET };
 Confirm confirming = C_NONE;             // which question is up
 ui::RowAsk ask;
-constexpr uint8_t VISIBLE = 5;           // down to the key bar, which keeps its own band
-static_assert(CONTENT_Y + VISIBLE * ui::ROW_H <= KEYS_SLIM, "rows run into the key bar");
 Assistant::KeyStatus shownKey = Assistant::KEY_UNCHECKED;
 uint32_t recheckAt = 0;
 ui::List list;
@@ -107,7 +105,7 @@ void enter() {
   confirming = C_NONE;
   ask.shut();
   Assistant::checkKey();
-  list.visible = VISIBLE;
+  list.visible = ui::listRows();
   list.row = drawRow;
   paintList();
 }

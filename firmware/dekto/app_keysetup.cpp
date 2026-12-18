@@ -41,7 +41,7 @@ const char* status() {
 }
 
 void drawRows() {
-  int16_t y = CONTENT_Y;
+  int16_t y = CONTENT_Y + ui::extraHeight() / 2;
   ui::row(y,                 "Join WiFi", KeySetup::ssid(), false, false);
   ui::row(y + ui::ROW_H,     "Password",  KeySetup::password(), false, false);
   ui::row(y + 2 * ui::ROW_H, "Then open", KeySetup::address(), false, false);
@@ -51,8 +51,9 @@ void drawRows() {
 
 // A word in the middle and a smaller line under it, for the in-between stages.
 void middle(const char* big, const char* small) {
-  gfx::textBCenter(SCREEN_W / 2, 86, big, 3, gfx::BLACK);
-  if (small && *small) ui::fitName(PAD_X, 132, SCREEN_W - 2 * PAD_X, small, gfx::BLACK, true);
+  int16_t mid = (CONTENT_Y + ui::contentBottom()) / 2;
+  gfx::textBCenter(SCREEN_W / 2, mid-32, big, 3, gfx::BLACK);
+  if (small && *small) ui::fitName(PAD_X, mid+14, SCREEN_W - 2 * PAD_X, small, gfx::BLACK, true);
 }
 
 // How it ended. The join's wording is the chooser's: what to do next, not
@@ -171,7 +172,7 @@ void tick(uint32_t now) {
   if (!hotspot(p)) return;
   if (status() != shownStatus) {       // a phone joined or left
     shownStatus = status();
-    ui::row(CONTENT_Y + 3 * ui::ROW_H, "Status", shownStatus, false, false);
+    ui::row(CONTENT_Y + ui::extraHeight() / 2 + 3 * ui::ROW_H, "Status", shownStatus, false, false);
   }
   uint32_t sec = KeySetup::remainingMs(now) / 1000;
   if (sec != shownSec) {

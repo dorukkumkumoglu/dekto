@@ -20,7 +20,7 @@ void open(uint8_t i, const char* city) {
   if (is("alarm"))           { clockShowPage(CLOCK_ALARM); OS::open(&app_clock); return; }
   if (is("stopwatch"))       { clockShowPage(CLOCK_WATCH); OS::open(&app_clock); return; }
   if (is("timer"))           { clockShowPage(CLOCK_TIMER); OS::open(&app_clock); return; }
-  if (is("reminders"))       { clockShowPage(CLOCK_REMIND); OS::open(&app_clock); return; }
+  if (is("reminders"))       { OS::open(&app_notes); return; }   // reminders are notes since 2026-12-16
   if (is("metronome"))       { OS::open(&app_metronome); return; }
   if (is("weather")) {
     int8_t c = city && city[0] ? Wx::findCity(city) : -1;
@@ -35,12 +35,15 @@ void open(uint8_t i, const char* city) {
   if (is("hotspot_setup"))   { KeySetup::firstTab(KeySetup::TAB_WIFI); OS::open(&app_keysetup); return; }
   if (is("ai_settings"))     { OS::open(&app_aisettings); return; }
   if (is("sound_settings"))  { OS::open(&app_soundset); return; }
+  if (is("interface_settings")) { OS::open(&app_uiset); return; }
+  if (TARGETS[i].interfaceRow < InterfaceRow::COUNT) {
+    interfaceFocus(TARGETS[i].interfaceRow);
+    OS::open(&app_uiset);
+    return;
+  }
   if (is("microphone_test")) { OS::open(&app_sound); return; }
   if (is("about"))           { OS::open(&app_system); return; }
-  uint8_t row = is("font") ? SettingsRow::FONT : is("invert_screen") ? SettingsRow::INVERT :
-                is("reverse_wheel") ? SettingsRow::WHEEL : is("sleep_timeout") ? SettingsRow::SLEEP :
-                SettingsRow::SCORES;
-  settingsFocus(row);
+  settingsFocus(is("sleep_timeout") ? SettingsRow::SLEEP : SettingsRow::SCORES);
   OS::open(&app_settings);
 }
 

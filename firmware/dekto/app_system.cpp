@@ -1,4 +1,4 @@
-// app_system.cpp — "About This Dekto". Reached from Settings; it used to be
+// app_system.cpp — "About device". Reached from Settings; it used to be
 // its own launcher app.
 //
 // One page, taller than the panel, that the wheel scrolls on the same spring
@@ -22,8 +22,9 @@ namespace {
 // The window the page scrolls in: under the bar's shadow, over the key bar.
 // The window ends where a five-row list does, so the last row keeps its rule
 // and clears the key labels.
-constexpr int16_t VIEW_Y0 = CONTENT_Y, VIEW_Y1 = CONTENT_Y + 5 * ui::ROW_H;
-constexpr int16_t VIEW_H = VIEW_Y1 - VIEW_Y0;
+constexpr int16_t VIEW_Y0 = CONTENT_Y;
+inline int16_t viewY1() { return hideKeyHints ? SCREEN_H : CONTENT_Y + 5 * ui::ROW_H; }
+inline int16_t viewH() { return viewY1() - VIEW_Y0; }
 
 // The page, top to bottom, in its own coordinates.
 constexpr int16_t HERO_H = 184;                    // mascot and name, ruled off
@@ -38,10 +39,10 @@ constexpr int16_t TEXT_X = 188;
 constexpr int16_t LINE_P = 19, PART_GAP = 6;       // the credit, a gap, then the parts
 constexpr int16_t TEXT_TOP = 22;                    // page y of the name: block centred on 125
 enum : uint8_t { R_BATTERY, R_CHARGER, R_UPTIME, R_CPU, R_MEMORY, R_IP, NROWS };
-constexpr int16_t PAGE_H = HERO_H + NROWS * ui::ROW_H;
-constexpr int16_t MAX_OFF = PAGE_H - VIEW_H;
+inline int16_t pageH() { return HERO_H + NROWS * ui::ROW_H; }
+inline int16_t maxOff() { return pageH() - viewH(); }
 constexpr int16_t STEP = 40;                       // px per detent
-static_assert(MAX_OFF > 0, "the page fits: nothing to scroll");
+
 
 int16_t  off = 0;                 // where the page will come to rest
 float    from = 0;                // and how far from it it was when it set off
@@ -50,8 +51,9 @@ bool     owed = false;            // a frame at rest is still to be drawn
 uint32_t slowAt = 0;
 char     shown[NROWS][24];
 
-int16_t scrollNow(uint32_t now) { return off + (int16_t)lroundf(from * ui::settle(now - movedAt)); }
-bool    scrolling(uint32_t now) { return from != 0 && now - movedAt < ui::MOTION_MS; }
+ui::Wheel wheel;
+int16_t scrollNow(uint32_t now) { return off + (int16_t)lroundf(from * ui::settle(wheel.time(now - movedAt))); }
+bool    scrolling(uint32_t now) { return from != 0 && wheel.time(now - movedAt) < ui::MOTION_MS; }
 
 // A page coordinate on screen, at the scroll as it stands.
 int16_t at(int16_t pageY, int16_t scroll) { return VIEW_Y0 + pageY - scroll; }
@@ -100,22 +102,24 @@ void drawHero(int16_t scroll) {
 // The whole window at the scroll as it stands, mascot included.
 void paint(uint32_t now) {
   int16_t scroll = scrollNow(now);
-  gfx::clipRows(VIEW_Y0, VIEW_Y1);
-  gfx::fillRect(0, VIEW_Y0, SCREEN_W, VIEW_H, gfx::WHITE);
+  gfx::clipRows(VIEW_Y0, viewY1());
+  gfx::fillRect(0, VIEW_Y0, SCREEN_W, viewH(), gfx::WHITE);
   drawHero(scroll);
   Mascot::place(STAGE_X, at(STAGE_Y, scroll), STAGE_W, STAGE_H, 1.55f);
   Mascot::paint();
   for (uint8_t i = 0; i < NROWS; i++) {
     int16_t y = at(HERO_H + i * ui::ROW_H, scroll);
-    if (y + ui::ROW_H > VIEW_Y0 && y < VIEW_Y1) drawRow(i, scroll);
+    if (y + ui::ROW_H > VIEW_Y0 && y < viewY1()) drawRow(i, scroll);
   }
   gfx::noClip();
 }
 
 void enter() {
   gfx::clear(gfx::WHITE);
-  ui::topBar("About");
-  off = 0; from = 0; owed = false;
+  ui::topBar("About device");
+  if (off > maxOff()) off = maxOff();
+  wheel.reset();
+  from = 0; owed = false;
   memset(shown, 0, sizeof(shown));
   uint32_t now = millis();
   Mascot::setExploded(true, Power::percent(), Power::charging());
@@ -136,10 +140,11 @@ bool event(const Event& e) {
     case EV_ENC: {
       int16_t to = off + e.v * STEP;
       if (to < 0) to = 0;
-      if (to > MAX_OFF) to = MAX_OFF;
+      if (to > maxOff()) to = maxOff();
       if (to == off) { Buzzer::sfx(SFX_DENY); return true; }
       uint32_t now = millis();
-      from = scrollNow(now) - to;           // carry on from where it is
+      from = calmMotion ? 0 : scrollNow(now) - to;           // carry on from where it is
+      wheel.turn(e.v,now);
       off = to;
       movedAt = now;
       owed = true;
@@ -159,7 +164,7 @@ void tick(uint32_t now) {
   if (owed) { from = 0; owed = false; paint(now); return; }
   // At rest: the mascot runs its own frames, inside the window.
   Mascot::setExploded(true, Power::percent(), Power::charging());
-  gfx::clipRows(VIEW_Y0, VIEW_Y1);
+  gfx::clipRows(VIEW_Y0, viewY1());
   Mascot::tick(now);
   // The figures, twice a second, and only the rows whose text moved.
   if (now - slowAt >= 500) {
@@ -168,7 +173,7 @@ void tick(uint32_t now) {
       char v[24];
       value(i, v, sizeof(v));
       int16_t y = at(HERO_H + i * ui::ROW_H, off);
-      if (strcmp(v, shown[i]) && y + ui::ROW_H > VIEW_Y0 && y < VIEW_Y1) drawRow(i, off);
+      if (strcmp(v, shown[i]) && y + ui::ROW_H > VIEW_Y0 && y < viewY1()) drawRow(i, off);
     }
   }
   gfx::noClip();
@@ -176,4 +181,4 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_system = { "About", iconSystem, enter, leave, event, tick, 15 };
+const App app_system = { "About device", iconSystem, enter, leave, event, tick, 15 };

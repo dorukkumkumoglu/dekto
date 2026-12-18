@@ -25,11 +25,11 @@ constexpr uint32_t RATE   = 16000;
 constexpr int16_t  PLOT_X = SAFE_X + 2;
 constexpr uint16_t NSAMP  = SCREEN_W - 2 * (SAFE_X + 2);   // one sample per column
 constexpr int16_t  SCOPE_Y = CONTENT_Y + 6;
-constexpr int16_t  SCOPE_H = 96;      // leaves the key bar its band
-constexpr int16_t  MID     = SCOPE_Y + SCOPE_H / 2;
-constexpr int16_t  BAR_Y   = SCOPE_Y + SCOPE_H + 12;
+inline int16_t scopeH() { return 96 + ui::extraHeight(); }      // leaves the key bar its band
+inline int16_t mid() { return SCOPE_Y + scopeH() / 2; }
+inline int16_t barY() { return SCOPE_Y + scopeH() + 12; }
 constexpr int16_t  BAR_H   = 26;
-constexpr int16_t  TEXT_Y  = BAR_Y + BAR_H + 8;
+inline int16_t textY() { return barY() + BAR_H + 8; }
 
 i2s_chan_handle_t rx = nullptr;
 int32_t  raw[NSAMP];
@@ -45,42 +45,42 @@ uint32_t peakAt;
 void drawChrome() {
   // No frame round the scope (2026-12-12): the trace and its dotted zero line
   // are the whole graph.
-  for (int16_t x = PLOT_X; x < PLOT_X + NSAMP; x += 6) gfx::pixel(x, MID, gfx::BLACK);
-  gfx::rect(PAD_X, BAR_Y, SCREEN_W - 2 * PAD_X, BAR_H, gfx::BLACK);
-  gfx::rect(PAD_X + 1, BAR_Y + 1, SCREEN_W - 2 * PAD_X - 2, BAR_H - 2, gfx::BLACK);
+  for (int16_t x = PLOT_X; x < PLOT_X + NSAMP; x += 6) gfx::pixel(x, mid(), gfx::BLACK);
+  gfx::rect(PAD_X, barY(), SCREEN_W - 2 * PAD_X, BAR_H, gfx::BLACK);
+  gfx::rect(PAD_X + 1, barY() + 1, SCREEN_W - 2 * PAD_X - 2, BAR_H - 2, gfx::BLACK);
 }
 
 void drawBar() {
   int16_t iw = SCREEN_W - 2 * PAD_X - 6;
   int16_t fill = (int16_t)(iw * levelPct / 100);
-  gfx::fillRect(PAD_X + 3, BAR_Y + 3, fill, BAR_H - 6, gfx::BLACK);
-  gfx::fillRect(PAD_X + 3 + fill, BAR_Y + 3, iw - fill, BAR_H - 6, gfx::WHITE);
+  gfx::fillRect(PAD_X + 3, barY() + 3, fill, BAR_H - 6, gfx::BLACK);
+  gfx::fillRect(PAD_X + 3 + fill, barY() + 3, iw - fill, BAR_H - 6, gfx::WHITE);
   int16_t pk = (int16_t)(iw * peakPct / 100);
-  if (pk > 2) gfx::fillRect(PAD_X + 1 + pk, BAR_Y + 3, 3, BAR_H - 6, gfx::BLACK);
+  if (pk > 2) gfx::fillRect(PAD_X + 1 + pk, barY() + 3, 3, BAR_H - 6, gfx::BLACK);
 }
 
 void drawReadout() {
   char buf[48];
-  gfx::fillRect(0, TEXT_Y, SCREEN_W, 20, gfx::WHITE);
+  gfx::fillRect(0, textY(), SCREEN_W, 20, gfx::WHITE);
   snprintf(buf, sizeof(buf), "Peak %lu", (unsigned long)peakShown);
-  gfx::textB(PAD_X, TEXT_Y, buf, 2, gfx::BLACK);
+  gfx::textB(PAD_X, textY(), buf, 2, gfx::BLACK);
   snprintf(buf, sizeof(buf), "x%u%s", (unsigned)(1u << (gain - 1)), frozen ? "  HOLD" : "");
-  gfx::textB(SCREEN_W - PAD_X - gfx::textBW(buf, 2), TEXT_Y, buf, 2, gfx::BLACK);
+  gfx::textB(SCREEN_W - PAD_X - gfx::textBW(buf, 2), textY(), buf, 2, gfx::BLACK);
 }
 
 // Erase the band and draw the trace in a 3 px pen. The band is all the
 // trace ever dirties, so the panel write stays the scope's rows only.
 constexpr int16_t PEN = 3;
 void drawTrace() {
-  int16_t half = SCOPE_H / 2 - 2;
-  int16_t prev = MID;
-  gfx::fillRect(PLOT_X - PEN / 2, SCOPE_Y, NSAMP + PEN, SCOPE_H, gfx::WHITE);
+  int16_t half = scopeH() / 2 - 2;
+  int16_t prev = mid();
+  gfx::fillRect(PLOT_X - PEN / 2, SCOPE_Y, NSAMP + PEN, scopeH(), gfx::WHITE);
   for (int16_t i = 0; i < (int16_t)NSAMP; i++) {
     int32_t s = raw[i];                 // 24-bit left-justified in 32
     int32_t v = (s * (1 << (gain - 1))) >> 6;
     if (v > half) v = half;
     if (v < -half) v = -half;
-    int16_t y = (int16_t)(MID - v);
+    int16_t y = (int16_t)(mid() - v);
     int16_t x = PLOT_X + i;
 
     if (i == 0) prev = y;
@@ -168,7 +168,7 @@ void enter() {
 
   drawReadout();
   if (failed) {
-    gfx::textBCenter(SCREEN_W / 2, MID - 8, " I2S would not start ", 2,
+    gfx::textBCenter(SCREEN_W / 2, mid() - 8, " I2S would not start ", 2,
                      gfx::BLACK, gfx::WHITE);
   } else {
     ui::keys("Hold trace", "Back", "Desktop");
@@ -216,7 +216,7 @@ void tick(uint32_t now) {
     // mic is not clocking data back, which is a wiring answer, not a quiet room.
     if (dryReads > 30 && !silentShown) {
       silentShown = true;
-      gfx::textBCenter(SCREEN_W / 2, MID - 8, " No data from the mic ", 2,
+      gfx::textBCenter(SCREEN_W / 2, mid() - 8, " No data from the mic ", 2,
                        gfx::BLACK, gfx::WHITE);
     }
     return;

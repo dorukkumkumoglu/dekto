@@ -23,8 +23,6 @@ enum : uint8_t { V_LIST, V_JOIN, V_DONE };
 enum : uint8_t { S_NONE, S_ASK_SSID, S_ASK_PASS };
 enum : uint8_t { D_NONE, D_ASK_PASS, D_JOIN };
 
-constexpr uint8_t VISIBLE   = 5;               // the key bar is one row, so five fit
-static_assert(CONTENT_Y + VISIBLE * ui::ROW_H <= KEYS_SLIM, "rows run into the key bar");
 
 uint8_t view = V_LIST, stage = S_NONE, deferred = D_NONE;
 ui::List list;
@@ -116,7 +114,7 @@ void drawRow(uint8_t idx, int16_t y) {
 }
 
 void drawList() {
-  list.visible = VISIBLE;
+  list.visible = ui::listRows();
   list.row = drawRow;
   list.setCount(rowCount());
   list.paint();
@@ -124,19 +122,21 @@ void drawList() {
 }
 
 void drawScanning() {
-  gfx::fillRect(0, CONTENT_Y, SCREEN_W, VISIBLE * ui::ROW_H, gfx::WHITE);
+  gfx::fillRect(0, CONTENT_Y, SCREEN_W, ui::listRows() * ui::ROW_H, gfx::WHITE);
   char msg[24] = "Looking";
   for (uint8_t i = 0; i < dots; i++) strcat(msg, ".");
   // Centred between the bar's shadow and the key labels: the 3x face's caps
   // sit centred in its 21 px box.
-  gfx::textBCenter(SCREEN_W / 2, (CONTENT_Y + KEYS_SLIM) / 2 - 21 / 2, msg, 3, gfx::BLACK);
+  gfx::textBCenter(SCREEN_W / 2, (CONTENT_Y + ui::contentBottom()) / 2 - 21 / 2, msg, 3, gfx::BLACK);
   drawCount();
 }
 
+char lastNetwork[Net::SSID_CAP] = {};
 void drawJoin() {
   gfx::fillRect(0, CONTENT_Y, SCREEN_W, SCREEN_H - CONTENT_Y, gfx::WHITE);
-  gfx::textBCenter(SCREEN_W / 2, 86, "Joining", 3, gfx::BLACK);
-  ui::fitName(PAD_X, 132, SCREEN_W - 2 * PAD_X, pendSsid, gfx::BLACK, true);
+  int16_t mid = (CONTENT_Y + ui::contentBottom()) / 2;
+  gfx::textBCenter(SCREEN_W / 2, mid-32, "Joining", 3, gfx::BLACK);
+  ui::fitName(PAD_X, mid+10, SCREEN_W-2*PAD_X, pendSsid, gfx::BLACK, true);
   ui::keys(nullptr, "Stop", "Desktop");
 }
 
@@ -254,6 +254,8 @@ void leave() {
   // Off to the keyboard for a password or a name: coming straight back, so
   // keep the radio and the list as they are.
   if (stage != S_NONE) return;
+  if (!Net::scanning() && isAp(list.sel))
+    strlcpy(lastNetwork,apAt(list.sel).ssid,sizeof(lastNetwork));
   view = V_LIST;
   // A radio held up by nothing is 80 mA for no reason. A connection is a
   // reason; a chooser you have walked away from is not.
@@ -264,6 +266,7 @@ void leave() {
 void activate() {
   uint8_t sel = list.sel;
   if (sel == iRescan()) {
+    lastNetwork[0] = 0;
     Net::startScan();
     lastScan = Net::scanning();
     Buzzer::sfx(SFX_SELECT);
@@ -408,7 +411,10 @@ void tick(uint32_t now) {
     // On the first network found (the one you are on, if any), with the
     // hotspot row showing just above it.
     list.setCount(rowCount());
-    list.select(Net::apCount() ? FIRST_AP : 0);
+    uint8_t target = Net::apCount() ? FIRST_AP : 0;
+    for (uint8_t i=FIRST_AP; i<iOther(); ++i)
+      if (lastNetwork[0] && !strcmp(apAt(i).ssid,lastNetwork)) { target=i; break; }
+    list.select(target);
     drawView();
   }
   lastScan = scan;

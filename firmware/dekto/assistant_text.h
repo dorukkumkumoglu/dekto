@@ -215,4 +215,28 @@ inline size_t line(const char* s, size_t pos, char* out, size_t columns) {
   memcpy(out,s+pos,end-pos); out[end-pos]=0;
   return next;
 }
+// Dictation that may say when to be reminded (2026-12-16: Notes' one New
+// row takes notes and reminders alike). A note with none of these is saved as
+// said, with no model call; one with any goes to the model, which gives the
+// time apart or says there is none. So a false alarm costs a second, a miss
+// a reminder: the list leans wide. Digits, and English and Turkish time
+// words, matched in lower case on the raw UTF-8.
+inline bool mentionsTime(const char* s) {
+  static const char* const WORDS[] = {
+    "remind", "tomorrow", "today", "tonight", "morning", "evening", "afternoon", "noon",
+    "midnight", "minute", "hour", "o'clock", "oclock",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "next week", "weekend", "later",
+    "hatırlat", "yarın", "bugün", "akşam", "sabah", "öğle", "saat", "dakika",
+    "pazartesi", "salı", "çarşamba", "perşembe", "cuma", "pazar" };
+  char low[256];
+  size_t n = 0;
+  for (; s && s[n] && n + 1 < sizeof(low); n++) {
+    if (isdigit(static_cast<unsigned char>(s[n]))) return true;
+    low[n] = (char)tolower(static_cast<unsigned char>(s[n]));
+  }
+  low[n] = 0;
+  for (const char* w : WORDS) if (strstr(low, w)) return true;
+  return false;
+}
 }

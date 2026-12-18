@@ -5,47 +5,54 @@
 #include <Preferences.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 namespace Remind {
 namespace {
 
-struct Item {
-  uint32_t at;                    // when it rings next
-  uint32_t first;                 // when it was set for, snoozes aside
-  uint8_t  snoozes;               // unanswered rings so far
-  char     text[TEXT_MAX + 1];
-};
+// The store reminders had before they were notes (until 2026-12-16): read
+// once by begin(), turned into notes and erased.
+struct OldItem { uint32_t at, first; uint8_t snoozes; char text[61]; };
+struct OldStore { uint8_t magic, count; OldItem items[8]; };
+constexpr uint8_t OLD_MAGIC = 0x52;
 
-// One blob, written whole (under 600 bytes), kept soonest first. The magic
-// changes whenever this layout does, so an unknown blob reads as empty.
-struct Store {
-  uint8_t magic;
-  uint8_t count;
-  Item    items[MAX];
-};
-constexpr uint8_t MAGIC = 0x52;
+// The one ringing: its note, and enough of it to find it again if the
+// notes moved under it (nothing should change them while it rings).
+bool     ringing = false;
+uint8_t  ringNote = 0;
+uint32_t ringSaved = 0, ringFirst = 0;
+uint8_t  ringSnoozes = 0;
+char     ringWords[Notes::TEXT_MAX + 1];
 
-Store st = {};
-Item  ring = {};                  // the one ringing, out of the list
-bool  ringing = false;
-
-bool commit(const Store& next) {
-  Preferences p;
-  if (!p.begin("remind", false)) return false;
-  bool ok = p.putBytes("list", &next, sizeof(next)) == sizeof(next);
-  p.end();
-  if (ok) st = next;
-  return ok;
+// The notes with a time, soonest first: their indexes in Notes.
+uint8_t order(uint8_t (&idx)[Notes::MAX]) {
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < Notes::count(); i++) {
+    uint32_t t = Notes::remindAt(i);
+    if (!t) continue;
+    uint8_t j = n++;
+    while (j > 0 && Notes::remindAt(idx[j - 1]) > t) { idx[j] = idx[j - 1]; j--; }
+    idx[j] = i;
+  }
+  return n;
 }
 
-// Into the list at its place by time; false when full.
-bool insert(Store& st, const Item& it) {
-  if (st.count >= MAX) return false;
-  uint8_t i = st.count;
-  while (i > 0 && st.items[i - 1].at > it.at) { st.items[i] = st.items[i - 1]; i--; }
-  st.items[i] = it;
-  st.count++;
-  return true;
+// The ringing note's index now, -1 when it is gone.
+int16_t ringIndex() {
+  auto same = [](uint8_t i) { return Notes::savedAt(i) == ringSaved && !strcmp(Notes::text(i), ringWords); };
+  if (ringNote < Notes::count() && same(ringNote)) return ringNote;
+  for (uint8_t i = 0; i < Notes::count(); i++) if (same(i)) return i;
+  return -1;
+}
+
+// The soonest that is not ringing, -1 for none.
+int16_t soonest() {
+  int16_t ring = ringing ? ringIndex() : -1, best = -1;
+  for (uint8_t i = 0; i < Notes::count(); i++) {
+    uint32_t t = Notes::remindAt(i);
+    if (t && i != ring && (best < 0 || t < Notes::remindAt((uint8_t)best))) best = i;
+  }
+  return best;
 }
 
 // Days since 1970-01-01 for a date in the proleptic Gregorian calendar, and
@@ -79,28 +86,43 @@ int32_t dayOf(int64_t local) { return (int32_t)((local - (((local % 86400) + 864
 
 void begin() {
   ringing = false;
-  st = {};
-  st.magic = MAGIC;
   Preferences p;
   if (!p.begin("remind", true)) return;
-  static Store tmp;
-  tmp = {};
-  size_t n = p.getBytesLength("list") == sizeof(Store) ? p.getBytes("list", &tmp, sizeof(tmp)) : 0;
+  bool any = p.isKey("list");
+  if (!any) { p.end(); return; }
+  OldStore* old = (OldStore*)calloc(1, sizeof(OldStore));   // once: not kept in RAM
+  size_t n = old && p.getBytesLength("list") == sizeof(OldStore) ? p.getBytes("list", old, sizeof(*old)) : 0;
   p.end();
-  if (n != sizeof(tmp) || tmp.magic != MAGIC || tmp.count > MAX) return;
-  for (uint8_t i = 0; i < tmp.count; i++) tmp.items[i].text[TEXT_MAX] = 0;
-  st = tmp;
+  if (n == sizeof(*old) && old->magic == OLD_MAGIC && old->count <= 8) {
+    // Latest first, so the soonest ends up nearest the top of Notes.
+    for (int i = old->count - 1; i >= 0; i--) {
+      old->items[i].text[60] = 0;
+      if (Notes::add(old->items[i].text, Clock::epoch(), old->items[i].at) == Notes::OK)
+        Notes::setRemind(0, old->items[i].at, old->items[i].first, old->items[i].snoozes);
+    }
+  }
+  free(old);
+  if (p.begin("remind", false)) { p.remove("list"); p.end(); }
 }
 
-uint8_t     count()         { return st.count; }
-uint32_t    at(uint8_t i)   { return i < st.count ? st.items[i].at : 0; }
-const char* text(uint8_t i) { return i < st.count ? st.items[i].text : ""; }
+uint8_t count() { uint8_t idx[Notes::MAX]; return order(idx); }
+int16_t note(uint8_t i) { uint8_t idx[Notes::MAX]; return i < order(idx) ? idx[i] : -1; }
+uint32_t at(uint8_t i) { int16_t n = note(i); return n < 0 ? 0 : Notes::remindAt((uint8_t)n); }
+const char* text(uint8_t i) { int16_t n = note(i); return n < 0 ? "" : Notes::text((uint8_t)n); }
 
-Result add(const char* in, uint32_t when) {
+Result check(uint32_t when) {
   uint32_t now = Clock::epoch();
   if (!now || !Clock::localValid()) return NO_CLOCK;
+  if (when <= now) return PAST;
+  if (when - now > AHEAD_S) return TOO_FAR;
+  return OK;
+}
+
+Result add(const char* in, uint32_t when) {
+  Result c = check(when);
+  if (c != OK) return c;
   if (ringing) return STORAGE;
-  char t[Notes::TEXT_MAX + 1];
+  char t[256];
   size_t n = Notes::clean(in, t, sizeof(t));
   if (!n) return EMPTY;
   if (n > TEXT_MAX) {
@@ -111,34 +133,26 @@ Result add(const char* in, uint32_t when) {
     t[cut] = 0;
     while (cut > 0 && strchr(" ,;:-", t[cut - 1])) t[--cut] = 0;
   }
-  if (when <= now) return PAST;
-  if (when - now > AHEAD_S) return TOO_FAR;
-  Item it = {};
-  it.at = it.first = when;
-  strlcpy(it.text, t, sizeof(it.text));
-  Store next = st;
-  if (!insert(next, it)) return FULL;
-  return commit(next) ? OK : STORAGE;
-}
-
-static void erase(Store& list, uint8_t i) {
-  for (uint8_t j = i; j + 1 < list.count; j++) list.items[j] = list.items[j + 1];
-  list.items[--list.count] = {};
+  switch (Notes::add(t, Clock::epoch(), when)) {
+    case Notes::OK:    return OK;
+    case Notes::EMPTY: return EMPTY;
+    case Notes::FULL:  return FULL;
+    default:           return STORAGE;
+  }
 }
 
 Result remove(uint8_t i) {
-  if (i >= st.count) return MISSING;
+  int16_t n = note(i);
+  if (n < 0) return MISSING;
   if (ringing) return STORAGE;
-  Store next = st;
-  erase(next, i);
-  return commit(next) ? OK : STORAGE;
+  return Notes::setRemind((uint8_t)n, 0) == Notes::OK ? OK : STORAGE;
 }
 
 const char* why(Result r) {
   switch (r) {
     case OK:       return "Saved.";
     case EMPTY:    return "There was nothing to remind.";
-    case FULL:     return "Reminders hold 8. Remove one first.";
+    case FULL:     return "Notes is full, 16 of 16. Delete one first.";
     case PAST:     return "That time has passed.";
     case TOO_FAR:  return "That is more than a year away.";
     case NO_CLOCK: return "The clock is not set yet: connect WiFi once.";
@@ -172,6 +186,19 @@ void dayStr(uint32_t when, uint32_t now, int32_t off, char* out, size_t cap) {
   snprintf(out, cap, "%s %u %s", WD[((day % 7) + 7) % 7], (unsigned)d, MON[m - 1]);
 }
 
+void shortStr(uint32_t when, uint32_t now, int32_t off, char* out, size_t cap) {
+  int32_t day = dayOf(localOf(when, off)), today = dayOf(localOf(now, off));
+  char hm[8];
+  timeStr(when, off, hm, sizeof(hm));
+  static const char* const WD[] = { "Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed" };
+  static const char* const MON[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+  if (day == today) { snprintf(out, cap, "%s", hm); return; }
+  if (day > today && day < today + 7) { snprintf(out, cap, "%s %s", WD[((day % 7) + 7) % 7], hm); return; }
+  int32_t y; uint32_t m, d;
+  civil(day, y, m, d);
+  snprintf(out, cap, "%u %s", (unsigned)d, MON[m - 1]);
+}
+
 void timeStr(uint32_t when, int32_t off, char* out, size_t cap) {
   int64_t local = localOf(when, off);
   uint32_t sec = (uint32_t)(((local % 86400) + 86400) % 86400);
@@ -189,45 +216,50 @@ void isoStr(uint32_t when, int32_t off, char* out, size_t cap) {
 
 bool due() {
   uint32_t now = Clock::epoch();
-  return now && st.count && st.items[0].at <= now;
+  int16_t i = soonest();
+  return now && i >= 0 && Notes::remindAt((uint8_t)i) <= now;
 }
 
 void started() {
-  if (!st.count) return;
-  ring = st.items[0];
+  int16_t i = soonest();
+  if (i < 0) return;
   ringing = true;
-  // Keep the original in flash until Done or Snooze commits. A power
-  // loss while ringing must not silently lose the reminder.
-  erase(st, 0);
+  ringNote = (uint8_t)i;
+  ringSaved = Notes::savedAt(ringNote);
+  ringFirst = Notes::remindSet(ringNote);
+  ringSnoozes = Notes::snoozes(ringNote);
+  strlcpy(ringWords, Notes::text(ringNote), sizeof(ringWords));
 }
 
-const char* ringText() { return ringing ? ring.text : ""; }
-uint32_t    ringAt()   { return ringing ? ring.first : 0; }
+const char* ringText() { return ringing ? ringWords : ""; }
+uint32_t    ringAt()   { return ringing ? ringFirst : 0; }
 
 bool snooze(bool byHand) {
   if (!ringing) return false;
   uint32_t now = Clock::epoch();
   if (!now) return false;
-  Item later = ring;
-  later.snoozes = byHand ? 0 : (uint8_t)(ring.snoozes + 1);
-  if (later.snoozes > AUTO_SNOOZES) return stop();
-  later.at = now + SNOOZE_S;
-  Store next = st;
-  if (!insert(next, later) || !commit(next)) return false;
+  uint8_t n = byHand ? 0 : (uint8_t)(ringSnoozes + 1);
+  if (n > AUTO_SNOOZES) return stop();
+  int16_t i = ringIndex();
+  if (i >= 0 && Notes::setRemind((uint8_t)i, now + SNOOZE_S, ringFirst, n) != Notes::OK) return false;
   ringing = false;
   return true;
 }
 
 bool stop() {
-  if (ringing && !commit(st)) return false;
+  if (!ringing) return true;
+  int16_t i = ringIndex();
+  if (i >= 0 && Notes::setRemind((uint8_t)i, 0) != Notes::OK) return false;
   ringing = false;
   return true;
 }
 
 int32_t secondsLeft() {
   uint32_t now = Clock::epoch();
-  if (!now || !st.count) return -1;
-  return st.items[0].at > now ? (int32_t)(st.items[0].at - now) : 0;
+  int16_t i = soonest();
+  if (!now || i < 0) return -1;
+  uint32_t t = Notes::remindAt((uint8_t)i);
+  return t > now ? (int32_t)(t - now) : 0;
 }
 
 }  // namespace Remind

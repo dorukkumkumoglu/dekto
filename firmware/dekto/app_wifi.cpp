@@ -17,10 +17,10 @@ enum : uint8_t { R_CHOOSE, R_POWER, R_AUTO, R_DISCONNECT, NROWS };
 // bars, or "Joining..." at 1x while a join is in flight. The address lives in
 // About: being connected already means it has one. That leaves room for four
 // rows above the key labels, ending where a five-row list does.
-constexpr int16_t INFO_Y  = CONTENT_Y + 6;     // the network name at 2x
-constexpr int16_t NOTE_Y  = INFO_Y + 4;        // "Joining...", centred on the name's caps
-constexpr int16_t ROWS_Y  = CONTENT_Y + 5 * ui::ROW_H - 4 * ui::ROW_H;   // 71
-constexpr int16_t RULE_Y  = ROWS_Y - 4;
+inline int16_t infoY() { return CONTENT_Y + 6 + ui::extraHeight() / 2; }     // the network name at 2x
+inline int16_t noteY() { return infoY() + 4; }        // "Joining...", centred on the name's caps
+inline int16_t rowsY() { return hideKeyHints ? SCREEN_H - 4 * ui::ROW_H : CONTENT_Y + ui::ROW_H; }   // 71
+inline int16_t ruleY() { return rowsY() - 4; }
 
 ui::List list;
 uint32_t slowAt = 0;          // the status check's own 1 s beat
@@ -36,9 +36,9 @@ void drawInfo() {
   bool on = (Net::state() == Net::ONLINE);
 
   // The whole band between the bar's shadow and the rule: the name at the
-  // row size inks from two rows above INFO_Y, so clearing from INFO_Y left
+  // row size inks from two rows above infoY(), so clearing from infoY() left
   // the tops of the last name behind each time the WiFi switch changed it.
-  gfx::fillRect(0, CONTENT_Y, SCREEN_W, RULE_Y - CONTENT_Y, gfx::WHITE);
+  gfx::fillRect(0, CONTENT_Y, SCREEN_W, ruleY() - CONTENT_Y, gfx::WHITE);
 
   // While a join is in flight there is a network worth naming that is not yet
   // the connected one — auto-join at boot is exactly that case, and a screen
@@ -51,9 +51,9 @@ void drawInfo() {
                                                        : "Not connected";
   const char* note = busy ? "Joining..." : "";
   int16_t noteX = BARS_X - 8 - gfx::textW(note, 1);
-  ui::fitName(PAD_X, INFO_Y, noteX - 10 - PAD_X, name, gfx::BLACK);
-  if (on) ui::signal(BARS_X, INFO_Y, Net::bars());
-  gfx::text(noteX, NOTE_Y, note, 1, gfx::BLACK);
+  ui::fitName(PAD_X, infoY(), noteX - 10 - PAD_X, name, gfx::BLACK);
+  if (on) ui::signal(BARS_X, infoY(), Net::bars());
+  gfx::text(noteX, noteY(), note, 1, gfx::BLACK);
 
   strlcpy(shownSsid, on ? Net::ssid() : "", sizeof(shownSsid));
 }
@@ -73,7 +73,7 @@ void drawRow(uint8_t i, int16_t y) {
 }
 
 void drawAll() {
-  list.y0 = ROWS_Y;
+  list.y0 = rowsY();
   list.visible = NROWS;
   list.row = drawRow;
   list.setCount(NROWS);
@@ -86,7 +86,7 @@ void enter() {
   strlcpy(shownWord, Net::statusWord(), sizeof(shownWord));
   ui::topBar("Network", shownWord);
   drawInfo();
-  gfx::fillRect(0, RULE_Y, SCREEN_W, 2, gfx::BLACK);
+  gfx::fillRect(0, ruleY(), SCREEN_W, 2, gfx::BLACK);
   drawAll();
   ui::keys("Select", "Back", "Desktop");   // as on every other list screen
 }

@@ -48,3 +48,17 @@ extern uint8_t perfFps;            // FPS_*
 extern uint8_t perfCpu;            // index into PERF_CPU_MHZ
 extern bool    perfPanelOc;        // the panel overclocked while animating
 uint32_t perfFrameMs();            // the frame cap perfFps stands for, ms (0: none)
+
+// Settings > Interface (2026-12-16). Each starts as the device behaved
+// before it was a setting.
+extern bool    calmMotion;         // Limit animations: screens change at once
+enum : uint8_t { CLOCK_OPEN_FLIP, CLOCK_OPEN_ANALOG, CLOCK_OPEN_BANDS, CLOCK_OPEN_COUNT };
+extern uint8_t clockOpenFace;      // the face the Clock opens on
+constexpr uint16_t FULL_AFTER_S[] = { 10, 20, 60, 0 };   // 0: never
+constexpr uint8_t  FULL_AFTER_COUNT = sizeof(FULL_AFTER_S) / sizeof(FULL_AFTER_S[0]);
+extern uint8_t clockFullAfter;     // index into FULL_AFTER_S
+enum : uint8_t { WHEEL_STEADY, WHEEL_NORMAL, WHEEL_QUICK, WHEEL_COUNT };
+extern uint8_t wheelSpeed;
+uint32_t wheelSpinMs();            // detents closer than this are a spin (0: never)
+inline bool alwaysOnClock = false;  // separate NVS key, preserves the Settings blob
+extern bool    hideKeyHints;       // the key labels at the foot left off

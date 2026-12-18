@@ -4,6 +4,17 @@
 #include "settings.h"
 #include <math.h>
 
+// Settings > Interface (2026-12-16; settings.cpp loads and saves them). Each
+// starts as the device behaved before it was a setting.
+bool    calmMotion = false;
+uint8_t clockOpenFace = CLOCK_OPEN_FLIP;
+uint8_t clockFullAfter = 1;                // 20 s
+uint8_t wheelSpeed = WHEEL_NORMAL;
+bool    hideKeyHints = false;
+// Normal is the Clock's old spin test (90 ms); Quick takes a slower turn as a
+// spin too, and Steady never does.
+uint32_t wheelSpinMs() { return wheelSpeed == WHEEL_STEADY ? 0 : wheelSpeed == WHEEL_QUICK ? 150 : 90; }
+
 namespace ui {
 
 // A plain white bar with the title centred, closed by a 2 px rule and a
@@ -40,7 +51,7 @@ void barShadow(bool dark) {
 }
 
 void barRule() {
-  gfx::fillRect(0, BAR_RULE_Y, SCREEN_W, 2, gfx::BLACK);
+  gfx::fillRect(0, BAR_RULE_Y, SCREEN_W, RULE_H, gfx::BLACK);
   barShadow(false);
 }
 
@@ -57,7 +68,7 @@ void topBar(const char* title, const char* right) {
   // The menu size: caps 16 px, 5 px of white above and below them.
   // Reserve the status word first. Keep short titles centred and slide
   // long ones to the left before resorting to an ellipsis.
-  int16_t limit = SCREEN_W - PAD_X - (right ? gfx::textBW(right, 2) + 10 : 0);
+  int16_t limit = SCREEN_W - PAD_X - (right ? gfx::textBW(right, 2) + ROW_GAP : 0);
   int16_t tw = gfx::textFW(title, MENU_S, true);
   char clipped[80];
   if (tw > limit - PAD_X) {
@@ -248,6 +259,7 @@ void keyLabel(int16_t cx, int16_t y, const char* s) {
 
 void keys(const char* one, const char* two, const char* three,
           const char* hold1) {
+  if (hideKeyHints) return;
   if (!bare) gfx::fillRect(0, KEYS_SLIM, SCREEN_W, SCREEN_H - KEYS_SLIM, gfx::WHITE);
   const char* label[3] = { one, two, three };
   for (uint8_t i = 0; i < 3; i++) {
@@ -281,6 +293,7 @@ int16_t keyTagLeft(uint8_t i, const char* label) {
 }
 
 void keyTags(const char* one, const char* two, const char* three, const char* hint) {
+  if (hideKeyHints) return;
   const char* label[4] = { one, two, three, hint };
   for (uint8_t i = 0; i < 4; i++) {
     if (!label[i] || !*label[i]) continue;
@@ -397,6 +410,20 @@ RowFx rowFx;
 
 enum : uint8_t { FX_NONE, FX_VALUE, FX_CHECK };
 
+// Initial velocity term of the same damped spring as settle(). Velocity
+// is in pixels per millisecond, sampled just before retargeting.
+static float carry(float velocity, uint32_t ms) {
+  if (!velocity || ms >= MOTION_MS) return 0;
+  constexpr float wd = 30.f * .7846018f;
+  float t = ms*.001f;
+  return velocity * 1000.f * expf(-18.6f*t) * sinf(wd*t)/wd;
+}
+static float toward(float velocity, float offset) {
+  if (velocity*offset >= 0) return 0;
+  float limit = fabsf(offset)*.022f;
+  return velocity < -limit ? -limit : velocity > limit ? limit : velocity;
+}
+
 // The band as two edges. The leading one, the side it is moving toward, runs
 // on settle() and so carries a few px past the row and springs back. The
 // trailing one follows a beat behind and never overshoots, so the band
@@ -405,42 +432,56 @@ enum : uint8_t { FX_NONE, FX_VALUE, FX_CHECK };
 // the selected row rather than leave a gap above (or below) it.
 void List::bandSpan(uint32_t now, int16_t& t0, int16_t& t1) const {
   const int16_t bh = ROW_H - RULE_H;
-  uint32_t ms = now - bandAt;
+  uint32_t ms = travel(now - bandAt);
   float lead = settle(ms), trail = settle(ms * 3 / 4);
   if (trail < 0) trail = 0;
   float rest = rowY(sel), top, bot;
-  if (dir > 0) { top = rest + bandOff * trail; bot = rest + bh + bandOff * lead; }
-  else         { top = rest + bandOff * lead;  bot = rest + bh + bandOff * trail; }
+  if (dir > 0) { top = rest + bandOff * trail; bot = rest + bh + tailOff * lead; }
+  else         { top = rest + bandOff * lead;  bot = rest + bh + tailOff * trail; }
+  float momentum = carry(bandVelocity, ms);
+  top += momentum; bot += momentum;
   float row = rest + scrollNow(now);
-  if (dir > 0 && row < top) top = row;
-  if (dir < 0 && row + bh > bot) bot = row + bh;
+  // Blend the scroll overshoot correction in from zero. Applying it in
+  // full at the instant of a reversal would jump to the new row.
+  float follow = ms < 65 ? ms/65.f : 1.f;
+  if (scrollOff && dir > 0 && row < top) top += (row-top)*follow;
+  if (scrollOff && dir < 0 && row + bh > bot) bot += (row+bh-bot)*follow;
+  // Keep lettering inside a stable band during a quick reversal.
+  if (bot-top < bh-3) bot = top+bh-3;
   t0 = (int16_t)lroundf(top);
   t1 = (int16_t)lroundf(bot);
 }
 
 int16_t List::scrollNow(uint32_t now) const {
-  return (int16_t)lroundf(scrollOff * settle(now - scrollAt));
+  uint32_t ms = travel(now - scrollAt);
+  int16_t offset = (int16_t)lroundf(scrollOff * settle(ms) + carry(scrollVelocity, ms));
+  // The spring must not pull blank space into view beyond the list.
+  if ((!top && offset > 0) || (top + visible >= count && offset < 0)) return 0;
+  return offset;
 }
 
 bool List::moving(uint32_t now) const {
   return (popping && now - popAt < POP_MS) ||
-         (bandOff != 0 && now - bandAt < MOTION_MS) ||
-         (scrollOff != 0 && now - scrollAt < MOTION_MS) ||
+         ((bandOff != 0 || tailOff != 0) && travel(now - bandAt) < MOTION_MS) ||
+         (scrollOff != 0 && travel(now - scrollAt) < MOTION_MS) ||
          (fxKind != FX_NONE && now - fxAt < MOTION_MS);
 }
 
 void List::stop() {
-  bandOff = scrollOff = 0;
+  bandOff = tailOff = scrollOff = 0;
+  bandVelocity = scrollVelocity = 0;
   fxKind = FX_NONE;
   popping = false;
   settling = false;
 }
 
 void List::setCount(uint8_t n) {
+  if (count != n) wheel.reset();
   count = n;
   if (sel >= n) sel = n ? (uint8_t)(n - 1) : 0;
   if (top + visible > n) top = n > visible ? (uint8_t)(n - visible) : 0;
   if (sel < top) top = sel;
+  if (sel >= top + visible) top = sel - visible + 1;
 }
 
 void List::select(uint8_t idx) {
@@ -452,15 +493,20 @@ void List::select(uint8_t idx) {
 
 bool List::move(int16_t d) {
   if (count == 0) return false;
-  int16_t n = sel + d;
+  uint32_t now = millis();
+  int16_t n = sel + wheel.turn(d, now, count > 10);
   if (n < 0) n = 0;
   if (n >= count) n = count - 1;
   if (n == sel) return false;
-  uint32_t now = millis();
   // Everything starts from where it is on screen now, so a turn that lands
   // mid-motion carries on from there instead of jumping.
   int16_t band, bandEnd, scroll = scrollNow(now);
   bandSpan(now, band, bandEnd);
+  int16_t prevTop=band, prevBot=bandEnd, prevScroll=scroll;
+  if (moving(now) && now-bandAt >= 12) {
+    bandSpan(now-12, prevTop, prevBot);
+    prevScroll=scrollNow(now-12);
+  }
   dir = n > sel ? 1 : -1;
   sel = (uint8_t)n;
   uint8_t was = top;
@@ -471,7 +517,13 @@ bool List::move(int16_t d) {
   if (scrollOff > visible * ROW_H) scrollOff = visible * ROW_H;
   if (scrollOff < -visible * ROW_H) scrollOff = -visible * ROW_H;
   scrollAt = now;
+  pace = wheel.speed;
   bandOff = band - rowY(sel);
+  tailOff = bandEnd - rowY(sel) - (ROW_H - RULE_H);
+  float dt = 12.f*(1+.3f*pace);
+  bandVelocity = toward((band+bandEnd-prevTop-prevBot)/(2*dt), bandOff);
+  scrollVelocity = toward((scroll-prevScroll)/dt, scrollOff);
+  if (calmMotion) bandOff = tailOff = scrollOff = bandVelocity = scrollVelocity = 0;
   bandAt = now;
   if (fxKind != FX_NONE && fxIdx != sel) fxKind = FX_NONE;
   settling = true;
@@ -506,12 +558,13 @@ void List::paintSpan(int16_t a, int16_t b, uint32_t now) {
   int16_t c0, c1;
   gfx::getClip(c0, c1);
   gfx::clipRows(a, b);
-  gfx::fillRect(0, a, SCREEN_W, b - a, gfx::WHITE);
+  if (backdrop) backdrop(a, b);
+  else gfx::fillRect(0, a, SCREEN_W, b - a, gfx::WHITE);
   int16_t scroll = scrollNow(now);
   bool fx = fxKind != FX_NONE && now - fxAt < MOTION_MS;
   for (uint8_t i = 0; i < count; i++) {
     int16_t y = rowY(i) + scroll;
-    if (y + ROW_H <= a || y >= b) continue;
+    if (y + ROW_H + overhang <= a || y >= b) continue;
     if (fx && i == fxIdx) {
       float r = settle(now - fxAt);
       if (fxKind == FX_VALUE) rowFx.valueDy = (int16_t)lroundf(fxDir * 16 * r);
@@ -522,7 +575,7 @@ void List::paintSpan(int16_t a, int16_t b, uint32_t now) {
   }
   int16_t band, bandEnd;
   bandSpan(now, band, bandEnd);
-  if (count) {
+  if (count && this->band) {
     const int16_t bh = bandEnd - band;
     // Popping, the band reaches out over the rows either side and back.
     const int16_t g = popGrow(now);
@@ -540,7 +593,7 @@ void List::paintSpan(int16_t a, int16_t b, uint32_t now) {
   gfx::clipRows(c0, c1);
   // A band right under the bar takes the bar's shadow into it.
   if (y0 == CONTENT_Y) {
-    bool dark = count && band <= y0;
+    bool dark = count && this->band && band <= y0;
     if (dark != shadowDark) barShadow(dark);
   }
 }
@@ -584,26 +637,41 @@ void rowText(int16_t x, int16_t y, const char* s) {
 }
 int16_t rowTextW(const char* s) { return gfx::textFW(s, ROW_S, true); }
 
+// Right-align every value and keep an explicit gap even with the wider
+// font, long model names or an editing highlight.
+static int16_t rowValue(int16_t y, const char* label, const char* value, int16_t right) {
+  int16_t room = right - PAD_X - rowTextW(label) - ROW_GAP;
+  constexpr float sizes[] = {ROW_S, MENU_S, 2.f, 1.75f, 1.5f, 1.25f, 1.f};
+  for (float size : sizes) {
+    int16_t w = gfx::textFW(value, size, true);
+    if (w > room) continue;
+    int16_t dy = (ROW_H - RULE_H - (int16_t)lroundf(7*size))/2;
+    gfx::textF(right-w, y+dy, value, size, true, gfx::BLACK);
+    return right-w;
+  }
+  if (room>0) fitName(right-room, y+(ROW_H-RULE_H-14)/2, room, value, gfx::BLACK);
+  return right-room;
+}
+
 void row(int16_t y, const char* label, const char* value, bool selected, bool editing) {
   gfx::fillRect(0, y, SCREEN_W, ROW_H, gfx::WHITE);
   rowText(PAD_X, y, label);
   if (value && *value) {
-    int16_t vw = rowTextW(value);
-    int16_t vx = SCREEN_W - PAD_X - vw;
+    int16_t vx;
     if (rowFx.valueDy) {
       // Rolling in: shown only inside its own row, like a drum in a window.
       int16_t c0, c1;
       gfx::getClip(c0, c1);
       int16_t r0 = y > c0 ? y : c0, r1 = y + ROW_H - RULE_H < c1 ? y + ROW_H - RULE_H : c1;
       gfx::clipRows(r0, r1 > r0 ? r1 : r0);
-      rowText(vx, y + rowFx.valueDy, value);
+      vx = rowValue(y + rowFx.valueDy, label, value, SCREEN_W-PAD_X);
       gfx::clipRows(c0, c1);
     } else {
-      rowText(vx, y, value);
+      vx = rowValue(y, label, value, SCREEN_W-PAD_X);
     }
     // Editing shows as an inverted value, so the wheel's target is obvious
     // without a second selection idiom.
-    if (editing) gfx::invertRect(vx - 6, y + 4, vw + 12, ROW_H - 8);
+    if (editing) gfx::invertRect(vx - 6, y + 4, SCREEN_W-PAD_X-vx + 12, ROW_H - RULE_H - 8);
   }
   rowEnd(y, selected);
 }
@@ -627,7 +695,7 @@ void rowMore(int16_t y, const char* label, const char* value, bool selected) {
     const int16_t d = k < ARROW_H / 2 ? k : ARROW_H - 1 - k;
     gfx::hline(ax, ay + k, d + 1, gfx::BLACK);
   }
-  if (value && *value) rowText(ax - 12 - rowTextW(value), y, value);
+  if (value && *value) rowValue(y, label, value, ax-ROW_GAP);
   rowEnd(y, selected);
 }
 
@@ -656,7 +724,7 @@ void zoomRects(Rect from, Rect to) {
 
 // ------------------------------------------------------------ RowAsk
 namespace {
-constexpr int16_t ASK_H = 2 * ROW_H;          // the open row: its line, then the buttons;
+inline int16_t askHeight() { return 2 * ROW_H; }          // the open row: its line, then the buttons;
                                               // two rows, so the rest stay whole
 constexpr int16_t ASK_BTN_W = 92, ASK_BTN_H = 30;
 void askButton(int16_t cx, int16_t y, const char* label) {
@@ -690,26 +758,28 @@ void RowAsk::draw(const List& l, float k) {
   const uint8_t sel = l.sel;
   int16_t rest = l.rowY(sel);
   int16_t to = rest;                            // where the open row sits: as low
-  if (to + ASK_H > KEYS_SLIM) to = KEYS_SLIM - ASK_H;   // as it fits
+  if (to + askHeight() > contentBottom()) to = contentBottom() - askHeight();   // as it fits
   if (to < CONTENT_Y) to = CONTENT_Y;
   int16_t y = (int16_t)lroundf(rest + (to - rest) * k);
-  int16_t h = (int16_t)lroundf(ROW_H + (ASK_H - ROW_H) * k);
+  int16_t h = (int16_t)lroundf(ROW_H + (askHeight() - ROW_H) * k);
 
-  gfx::clipRows(CONTENT_Y, KEYS_SLIM);
-  gfx::fillRect(0, CONTENT_Y, SCREEN_W, KEYS_SLIM - CONTENT_Y, gfx::WHITE);
-  int16_t yy = y - ROW_H;
-  for (int16_t i = (int16_t)sel - 1; i >= 0 && yy + ROW_H > CONTENT_Y; i--, yy -= ROW_H)
-    l.row((uint8_t)i, yy);
+  gfx::clipRows(CONTENT_Y, contentBottom());
+  if (l.backdrop) l.backdrop(CONTENT_Y, contentBottom());
+  else gfx::fillRect(0, CONTENT_Y, SCREEN_W, contentBottom() - CONTENT_Y, gfx::WHITE);
+  // The rows over it, top down, so a row that overhangs is under the next.
+  int16_t first = (int16_t)sel, yy = y;
+  while (first > 0 && yy + l.overhang > CONTENT_Y) { first--; yy -= ROW_H; }
+  for (int16_t i = first; i < (int16_t)sel; i++, yy += ROW_H) l.row((uint8_t)i, yy);
   yy = y + h;
-  for (uint8_t i = (uint8_t)(sel + 1); i < l.count && yy < KEYS_SLIM; i++, yy += ROW_H)
+  for (uint8_t i = (uint8_t)(sel + 1); i < l.count && yy < contentBottom(); i++, yy += ROW_H)
     l.row(i, yy);
 
   // The open row, still highlighted; the buttons come into view as it grows.
   gfx::fillRect(0, y, SCREEN_W, h, gfx::BLACK);
   gfx::textF(PAD_X, y + ROW_TEXT_DY, line, ROW_S, true, gfx::WHITE);
-  int16_t c0 = y > CONTENT_Y ? y : CONTENT_Y, c1 = y + h < KEYS_SLIM ? y + h : KEYS_SLIM;
+  int16_t c0 = y > CONTENT_Y ? y : CONTENT_Y, c1 = y + h < contentBottom() ? y + h : contentBottom();
   gfx::clipRows(c0, c1);
-  int16_t by = y + ROW_H + (ASK_H - ROW_H - ASK_BTN_H) / 2 - 3;
+  int16_t by = y + ROW_H + (askHeight() - ROW_H - ASK_BTN_H) / 2 - 3;
   askButton(KEY_COL + KEY_COL / 2, by, yes);
   askButton(2 * KEY_COL + KEY_COL / 2, by, "Cancel");
   gfx::noClip();
@@ -754,6 +824,60 @@ int16_t slideX(uint32_t ms, int8_t dir) {
   return (int16_t)lroundf(dir * SCREEN_W * k);
 }
 
+// Composite the ink in a source rectangle, clipping partial bytes at
+// both ends. Positions stay pixel precise even for narrow forecast cells.
+static void shiftedInk(const uint8_t* src, int dx, int top, int bottom, int left, int right) {
+  if (left+dx < 0) left = -dx;
+  if (right+dx > SCREEN_W) right = SCREEN_W-dx;
+  if (left >= right) return;
+  const int first = left/8, last = (right-1)/8;
+  const int shift = dx & 7, bytes = (dx-shift)/8;
+  for (int y=top; y<bottom; ++y) {
+    auto* dst = Display::fb[y];
+    const auto* row = src + y*Display::STRIDE;
+    for (int i=first; i<=last; ++i) {
+      unsigned ink = row[i]^255u;
+      if (i==first) ink &= 255u << (left&7);
+      if (i==last) ink &= 255u >> (7-((right-1)&7));
+      int j=i+bytes;
+      if (j>=0) dst[j] &= ~(ink << shift);
+      if (shift && j+1<Display::STRIDE) dst[j+1] &= ~(ink >> (8-shift));
+    }
+  }
+}
+
+int16_t SectionSlide::offset(float order) const {
+  // Eight beats fit inside 420 ms. Each successive item starts later,
+  // travels a little slower and has its own short settle.
+  int elapsed = (int)lroundf((float)ms - 18*order);
+  int duration = (int)lroundf(238 + 8*order);
+  if (elapsed<=0) return dir*SCREEN_W;
+  if (elapsed>=duration) return 0;
+  float u = 1.f - (float)elapsed/duration;
+  return (int16_t)lroundf(dir*SCREEN_W*u*u*(1.75f*u-.75f));
+}
+
+SectionSlide::SectionSlide(const uint8_t* from, const uint8_t* to, int8_t direction, uint32_t elapsed)
+    : page(to), dir(direction), ms(elapsed) {
+  // The destination controls are active immediately. Keep their labels
+  // fixed while the content moves, including on a mid-slide reversal.
+  const int end = contentBottom();
+  memset(Display::fb, 255, end*Display::STRIDE);
+  if (end < SCREEN_H)
+    memcpy(Display::fb[end], to + end*Display::STRIDE, (SCREEN_H-end)*Display::STRIDE);
+  int x=offset(0)*dir;
+  if (x>0) shiftedInk(from,dir*(x-SCREEN_W),0,end,0,SCREEN_W);
+  Display::markRows(0, SCREEN_H-1);
+}
+
+void SectionSlide::part(float order, int top, int bottom, int left, int right) const {
+  shiftedInk(page, order<0 ? 0 : offset(order), top,bottom,left,right);
+}
+
+void SectionSlide::hold(int top, int bottom) const {
+  memcpy(Display::fb[top], page + top*Display::STRIDE, (bottom-top)*Display::STRIDE);
+}
+
 void slideRows(const uint8_t* from, const uint8_t* to, int8_t dir, int16_t x, bool keepBar) {
   constexpr int16_t RB = SCREEN_W / 8, PAD = 8;           // PAD bytes of white each end
   uint8_t strip[PAD + 2 * RB + PAD + 1];
@@ -761,9 +885,8 @@ void slideRows(const uint8_t* from, const uint8_t* to, int8_t dir, int16_t x, bo
   // Turning on (+1) the new page is to the right of the old: [old][new].
   const uint8_t* left = dir > 0 ? from : to;
   const uint8_t* right = dir > 0 ? to : from;
-  // The strip's pixel under the screen's pixel 0.
-  const int16_t start = PAD * 8 + (dir > 0 ? SCREEN_W - x : -x);
-  const int16_t b0 = start >> 3, sh = start & 7;
+  int16_t start = PAD * 8 + (dir > 0 ? SCREEN_W : 0) - x;
+  int16_t b0 = start >> 3, sh = start & 7;
   for (int16_t y = 0; y < SCREEN_H; y++) {
     // Between two pages with the top bar, its rule and shadow stay where
     // they are and only what is above and below them slides: a rule that

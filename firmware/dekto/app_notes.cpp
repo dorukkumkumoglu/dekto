@@ -12,6 +12,8 @@
 // the model condenses it (Assistant NOTE mode). The Assistant's chat writes
 // notes too ("note: buy milk"), through the same Notes::add() and limits.
 #include "apps.h"
+#include "page_turn.h"
+#include "settings.h"
 #include "assistant.h"
 #include "assistant_text.h"
 #include "gfx.h"
@@ -23,6 +25,7 @@
 #include "notes.h"
 #include "mascot.h"
 #include "wallclock.h"
+#include "remind.h"
 #include <math.h>
 #if __has_include(<esp_heap_caps.h>)
 #include <esp_heap_caps.h>
@@ -36,8 +39,6 @@ enum : uint8_t { V_LIST, V_NOTE, V_CONFIRM, V_ALERT, V_TALK };
 // own outcome: the Assistant is dismissed the moment the note is taken.
 enum : uint8_t { TK_LIVE, TK_SAVED, TK_FAILED };
 
-constexpr uint8_t VISIBLE   = 5;               // the key bar is one row, so five fit
-static_assert(CONTENT_Y + VISIBLE * ui::ROW_H <= KEYS_SLIM, "rows run into the key bar");
 // Text is cut and wrapped by measured width (the face is proportional);
 // LINE_CAP only bounds the buffers.
 constexpr int16_t LINE_W    = SCREEN_W - 2 * PAD_X;   // 368 px between margins
@@ -59,19 +60,21 @@ constexpr float   STAMP_S   = 1.5f;            // the date under a note
 // each column put on screen with a little perspective and shaded by how far
 // it is turned from the lamp; the back of the page is blank paper.
 constexpr size_t SCREEN_BYTES = (size_t)SCREEN_H * (SCREEN_W / 8);
-constexpr int16_t STRIDE = SCREEN_W / 8;
 uint8_t* shotA = nullptr;
 uint8_t* shotB = nullptr;
 bool     sliding = false;                       // a turn is under way
 int8_t   slideDir = 1;                          // +1: to the next note
 uint32_t slideAt = 0;
+ui::Wheel noteWheel;
+uint32_t turnDuration = 300;
+uint8_t sourceNote = 0;
+constexpr uint32_t FAST_TURN_MS = 156;
+int16_t pendingNote = -1;
+void startTurn(uint8_t n, int8_t direction, bool fast);
+bool rewinding = false;
+float noteCurl = 1;
 
-// The leaf's working arrays, taken with the screens and given back with them:
-// in PSRAM where there is any, so the ~11 KB never comes out of the internal
-// RAM the Assistant's TLS needs.
-constexpr int FLIP_SS = 2, FLIP_N = SCREEN_W * FLIP_SS;
-constexpr size_t FLIP_FLOATS = 2 * (FLIP_N + 1) + FLIP_N + SCREEN_W;
-float*   flipMem = nullptr;
+bool cachedPage = false;  // shotB holds the current bare note after a turn
 void* bigAlloc(size_t n) {
 #ifdef NOTES_PSRAM
   if (void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) return p;
@@ -79,50 +82,10 @@ void* bigAlloc(size_t n) {
   return malloc(n);
 }
 
-constexpr uint32_t FLIP_MS = 440;               // 420 at first: too quick; 700 then dragged (2026-12-16)
-constexpr float    FLIP_CAM = 3000;             // eye to page, px: how much the leaf grows as it rises
-constexpr float    FLIP_LEAD = 0.7f;            // how far the free edge runs ahead of the binding (0.35 at first)
-constexpr float    FLIP_CURL = 1.0f;            // >1 puts the bend out toward the free edge; 1 is one even
-                                                // arc down the page, the rounder curl asked for (1.7 at first)
-// Only the part of the turn with paper on screen is played: forward, from
-// lying flat until the page has gone past the binding (68% of the way over,
-// simulated); back, from where it first comes over the binding (50%). The
-// rest was time spent with the page off the left edge, which made the turn
-// look over in half its time.
-constexpr float    FLIP_FWD_END = 0.68f, FLIP_BACK_FROM = 0.5f;
-// Back plays less of the turn than forward, so it gets less time: the paper
-// moves at the same speed both ways (it took FLIP_MS too, and dragged).
-constexpr uint32_t FLIP_BACK_MS = (uint32_t)(FLIP_MS * (1 - FLIP_BACK_FROM) / FLIP_FWD_END + 0.5f);
-constexpr int      FLIP_SHADE = 11;             // of 16: the leaf turned right away from the light
-constexpr float    LAMP_X = -0.35f, LAMP_Z = 0.94f;   // in front, over the left shoulder
-constexpr uint8_t  BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-
-inline void ink(int16_t x, int16_t y, bool white) {
-  uint8_t& b = Display::fb[y][x >> 3];
-  uint8_t m = (uint8_t)(1u << (x & 7));
-  if (white) b |= m; else b &= (uint8_t)~m;
-}
-inline bool white(const uint8_t* shot, int16_t x, int16_t y) {
-  return (shot[y * STRIDE + (x >> 3)] >> (x & 7)) & 1;
-}
-// Off at once and settling gently (2026-12-16: it eased in as well, which
-// read as lag before the page moved): ease-out, quadratic (cubic threw the
-// page over in 120 ms and then left a sliver at the binding).
-float ease01(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; const float u = 1 - x; return 1 - u * u; }
-
-// The page under the leaf darkened just past its edge: dark and narrow while
-// the leaf is close, paler and wider as it stands up.
-void flipShadow(int16_t from, int16_t width, float level) {
-  if (width < 1 || level < 0.5f) return;
-  for (int16_t x = from; x < from + width; x++) {
-    if (x < 0 || x >= SCREEN_W) continue;
-    float q = 1 - (float)(x - from) / width;
-    int lv = (int)(level * q * q + 0.5f);
-    if (lv <= 0) continue;
-    for (int16_t y = 0; y < SCREEN_H; y++)
-      if (BAYER[y & 3][x & 3] < lv) ink(x, y, false);
-  }
-}
+// A touch slower since 2026-12-16 (300 and 221 ms); back keeps forward's pace.
+constexpr uint32_t FLIP_MS = 340;
+constexpr uint32_t FLIP_BACK_MS = 250;
+constexpr uint32_t FIRST_FRAME_MS = 24;
 
 void noteChrome();
 
@@ -132,96 +95,45 @@ void flipFrame(float t) {
   // the new page is the leaf, coming down over the old.
   const uint8_t* base = slideDir > 0 ? shotB : shotA;
   const uint8_t* leaf = slideDir > 0 ? shotA : shotB;
-  const float p = slideDir > 0 ? ease01(t) * FLIP_FWD_END : FLIP_BACK_FROM + ease01(t) * (1 - FLIP_BACK_FROM);
-  float e = p * (1 + FLIP_LEAD), f = p * (1 + FLIP_LEAD) - FLIP_LEAD;
-  e = e > 1 ? 1 : e; f = f < 0 ? 0 : f;
-  if (slideDir < 0) { e = 1 - e; f = 1 - f; }
-  const float aE = 3.1415927f * e, aF = 3.1415927f * f;
-
-  // Walk the leaf out from the binding, half a pixel at a time.
-  constexpr int SS = FLIP_SS, N = FLIP_N;
-  float* sx = flipMem; float* sz = sx + N + 1; float* sa = sz + N + 1;
-  float X = 0, Z = 0, xmax = 0, zmax = 0;
-  sx[0] = 0; sz[0] = 0;
-  for (int i = 1; i <= N; i++) {
-    float a = aF + (aE - aF) * powf((i - 0.5f) / N, FLIP_CURL);
-    sa[i - 1] = a;
-    X += cosf(a) / SS; Z += sinf(a) / SS;
-    sx[i] = X * FLIP_CAM / (FLIP_CAM - Z); sz[i] = Z;
-    if (sx[i] > xmax) xmax = sx[i];
-    if (Z > zmax) zmax = Z;
-  }
-
-  // The page underneath. Since 2026-12-16 the page is the whole screen
-  // (title and keys written on it), so the whole of it turns.
-  for (int16_t y = 0; y < SCREEN_H; y++) memcpy(Display::fb[y], base + y * STRIDE, STRIDE);
-  float lift = zmax < 8 ? zmax / 8 : 1;
-  flipShadow((int16_t)xmax, (int16_t)(3 + zmax * 0.12f), lift * (11 - zmax * 0.02f));
-
-  // The leaf, a column at a time; where it curls over itself the nearer part
-  // wins. It is the whole page, cut at the panel's edges as it rises.
-  float* zb = sa + N;
-  for (int16_t x = 0; x < SCREEN_W; x++) zb[x] = -1;
-  const float y0 = 0, y1 = SCREEN_H, cy = (y0 + y1) * 0.5f;
-  for (int i = 0; i < N; i++) {
-    float x0 = sx[i], x1 = sx[i + 1];
-    float z = (sz[i] + sz[i + 1]) * 0.5f, k = FLIP_CAM / (FLIP_CAM - z);
-    bool up = x1 >= x0;                         // the written side faces the screen
-    int16_t u = (int16_t)(i / SS);
-    float nx = -sinf(sa[i]), nz = cosf(sa[i]);
-    if (!up) { nx = -nx; nz = -nz; }
-    float lit = nx * LAMP_X + nz * LAMP_Z;
-    if (lit < 0) lit = 0;
-    if (lit > LAMP_Z) lit = LAMP_Z;
-    int lv = (int)(FLIP_SHADE * powf(1 - lit / LAMP_Z, 1.4f) + 0.5f);
-    bool lifted = z > 1;
-    bool edge = lifted && i >= N - SS;          // its free edge, drawn as a line
-    int16_t top = (int16_t)ceilf(cy - (cy - y0) * k), bot = (int16_t)floorf(cy + (y1 - cy) * k - 0.01f);
-    if (top < 0) top = 0;
-    if (bot > SCREEN_H - 1) bot = SCREEN_H - 1;
-    int16_t a = (int16_t)floorf(x0 < x1 ? x0 : x1), b = (int16_t)floorf(x0 < x1 ? x1 : x0);
-    const float ik = 1 / k;
-    for (int16_t x = a; x <= b; x++) {
-      if (x < 0 || x >= SCREEN_W || z < zb[x]) continue;
-      zb[x] = z;
-      float vf = cy + (top + 0.5f - cy) * ik;
-      for (int16_t y = top; y <= bot; y++, vf += ik) {
-        int16_t v = (int16_t)vf;
-        if (v < y0) v = (int16_t)y0;
-        if (v >= y1) v = (int16_t)(y1 - 1);
-        bool w = up ? white(leaf, u, v) : true;
-        if (w && BAYER[y & 3][x & 3] < lv) w = false;
-        if (edge) w = false;
-        ink(x, y, w);
-      }
-    }
-  }
+  memcpy(Display::fb, base, SCREEN_BYTES);
+  if (rewinding) t = 1-t;
+  float progress = t * (1.25f + t * (.5f - .75f*t));
+  PageTurn::draw<SCREEN_W, 0>(leaf, nullptr, 0, SCREEN_H, progress, (slideDir < 0) != rewinding, noteCurl);
   noteChrome();                               // the words stay where they are
   Display::markRows(0, SCREEN_H - 1);
 }
 
-// The turn put down where it ends: the new note as it is. `rest`: back to
-// the idle clock; not when another turn follows at once.
-void land(bool rest = true) {
+// Land on the original bitmap so the last frame is pixel exact.
+void land() {
   if (!sliding) return;
   sliding = false;
-  if (rest) Display::animate(false);
-  for (int16_t y = 0; y < SCREEN_H; y++) memcpy(Display::fb[y], shotB + y * STRIDE, STRIDE);
+  Display::animate(false);
+  memcpy(Display::fb, shotB, SCREEN_BYTES);
   noteChrome();
   Display::markRows(0, SCREEN_H - 1);
 }
 
 void slideFrame(uint32_t now) {
   const uint32_t ms = now - slideAt;
-  const uint32_t len = slideDir > 0 ? FLIP_MS : FLIP_BACK_MS;
-  if (ms >= len) { land(); return; }
+  const uint32_t len = turnDuration;
+  if (ms >= len) {
+    if (pendingNote < 0) land();
+    else {
+      uint8_t target = (uint8_t)pendingNote;
+      pendingNote = -1;
+      startTurn(target, slideDir, true);
+    }
+    return;
+  }
   flipFrame((float)ms / len);
 }
 
+void commitPending();
 void freeShots() {
+  commitPending();
   land();
-  free(shotA); free(shotB); free(flipMem);
-  shotA = shotB = nullptr; flipMem = nullptr;
+  free(shotA); free(shotB);
+  shotA = shotB = nullptr; cachedPage = false;
 }
 
 // The talk view is laid out exactly like the Assistant's screen, so the mascot
@@ -229,8 +141,8 @@ void freeShots() {
 // bar and the key bar (it stood 35 px lower until 2026-12-15), and the text
 // in the same place and the same 19 px body face.
 constexpr int16_t TALK_W = 240;
-constexpr int     ROWS = 7;
-constexpr int16_t TALK_X = 14, TALK_Y = CONTENT_Y + 6, TALK_PITCH = 20;
+int talkRows() { return hideKeyHints ? 9 : 7; }
+constexpr int16_t TALK_X = PAD_X, TALK_Y = CONTENT_Y + 6, TALK_PITCH = 20;
 constexpr float   TALK_S = 2.1f;
 constexpr int16_t STAGE_X = SCREEN_W - SAFE_X - 128, STAGE_Y = CONTENT_Y + 2;
 constexpr int16_t STAGE_FLOOR = (CONTENT_Y + KEYS_SLIM) / 2 + 36;
@@ -238,9 +150,14 @@ constexpr int16_t STAGE_W = 128, STAGE_H = STAGE_FLOOR + 8 - STAGE_Y;
 constexpr uint32_t SAVED_HOLD_MS = 1200;       // long enough to see it land
 
 uint8_t view = V_LIST, returnTo = V_LIST;
-ui::List list;                                 // list rows: 0 is New Note, i+1 is note i
+// The list leads with one row that makes something: "New note or reminder..."
+// (2026-12-16: reminders moved here from Clock, and a time said in the note
+// makes it one; a separate New reminder row was tried and folded in). Note i
+// is row i + NEW_ROWS.
+constexpr uint8_t ROW_NEW = 0, NEW_ROWS = 1;
+ui::List list;
 uint8_t& sel = list.sel;
-uint8_t& top = list.top;
+
 uint8_t cur = 0;                               // the note open in V_NOTE
 const char* alertTitle = "";
 const char* alertWhy = "";
@@ -250,10 +167,12 @@ uint8_t  talk = TK_LIVE;
 uint32_t talkDoneAt = 0, paintedRev = 0, lastPaint = 0;
 uint8_t  shownState = 0xFF;
 char     heard[Notes::TEXT_MAX + 1];
+char     heardWhen[48];                        // a saved reminder's time, for the Saved view
 const char* failWhy = "";
 char     talkText[400];
 
-uint8_t rowCount() { return (uint8_t)(Notes::count() + 1); }
+uint8_t rowCount() { return (uint8_t)(Notes::count() + NEW_ROWS); }
+bool    noteRow(uint8_t row) { return row >= NEW_ROWS; }
 int16_t rowY(uint8_t slot) { return CONTENT_Y + slot * ui::ROW_H; }
 
 // The corner (2026-12-16; it was the count out of the store's sixteen, which
@@ -262,35 +181,63 @@ int16_t rowY(uint8_t slot) { return CONTENT_Y + slot * ui::ROW_H; }
 void drawCount() {
   char v[12] = "";
   const unsigned n = Notes::count();
-  if (sel > 0 && sel <= n) snprintf(v, sizeof(v), "%u/%u", (unsigned)sel, n);
+  if (noteRow(sel) && sel < n + NEW_ROWS) snprintf(v, sizeof(v), "%u/%u", (unsigned)(sel - NEW_ROWS + 1), n);
   else if (n) snprintf(v, sizeof(v), "%u note%s", n, n == 1 ? "" : "s");
   ui::topBarRight(v);
 }
 
-// A row's words: "New note..." or the note, cut to the row with "...".
-void rowLine(uint8_t idx, char (&line)[LINE_CAP + 1]) {
-  if (idx == 0) {
-    strlcpy(line, "New note...", sizeof(line));
-  } else {
-    // A note that does not fit is cut on a character and marked, not wrapped:
-    // the row is a handle on the note, and the note itself is one press away.
-    const char* t = Notes::text((uint8_t)(idx - 1));
-    if (ui::rowTextW(t) <= LINE_W && strlen(t) <= LINE_CAP) strlcpy(line, t, sizeof(line));
-    else {
-      size_t k = 0;
-      int16_t w = ui::rowTextW("...");
-      while (t[k] && k < LINE_CAP - 3 && w + gfx::charW(t[k], ui::ROW_S, true) <= LINE_W)
-        w += gfx::charW(t[k++], ui::ROW_S, true);
-      memcpy(line, t, k); strcpy(line + k, "...");
-    }
-  }
+// A note with a reminder wears a little clock (2026-12-16): a solid black
+// face with two 2 px white hands (3 px was too thick) at three o'clock, read at arm's length. (An
+// alarm clock's bells went: thin, they were a grey blob; round, they read as
+// a mouse's ears. An outlined face came between.) CLOCK_W square, `x, y` its
+// top left.
+constexpr int16_t CLOCK_W = 17, CLOCK_GAP = 7;
+void clockIcon(int16_t x, int16_t y) {
+  const int16_t cx = x + 8, cy = y + 8;
+  gfx::fillCircle(cx, cy, 8, gfx::BLACK);
+  gfx::fillRect(cx - 1, cy - 6, 2, 7, gfx::WHITE);     // the minute hand, at twelve
+  gfx::fillRect(cx - 1, cy - 1, 6, 2, gfx::WHITE);     // the hour hand, at three
 }
 
+// `t` cut to `w` px of row type with "...", on a character, not wrapped: the
+// row is a handle on the note, and the note itself is one press away.
+void fitRow(const char* t, int16_t w, char (&line)[LINE_CAP + 1]) {
+  if (ui::rowTextW(t) <= w && strlen(t) <= LINE_CAP) { strlcpy(line, t, sizeof(line)); return; }
+  size_t k = 0;
+  int16_t used = ui::rowTextW("...");
+  while (t[k] && k < LINE_CAP - 3 && used + gfx::charW(t[k], ui::ROW_S, true) <= w)
+    used += gfx::charW(t[k++], ui::ROW_S, true);
+  memcpy(line, t, k); strcpy(line + k, "...");
+}
+
+// A row's words: "New note or reminder..." or the note, cut to what is left
+// of the row once a reminder's clock is in it. The list shows no time: the
+// clock says there is one, and the note says when (2026-12-16).
+void rowLine(uint8_t idx, char (&line)[LINE_CAP + 1]) {
+  if (idx == ROW_NEW) { strlcpy(line, "New note or reminder...", sizeof(line)); return; }
+  const uint8_t n = (uint8_t)(idx - NEW_ROWS);
+  fitRow(Notes::text(n), Notes::remindAt(n) ? LINE_W - CLOCK_W - CLOCK_GAP : LINE_W, line);
+}
+
+// The squared paper's rules (the open note's, and the list's sheets').
+constexpr int16_t GRID = 20;                                 // 1.5x the first 13 px (2026-12-16)
+constexpr int16_t GRID_Y0 = BIG_Y + 7 * 3 + 2 - 2 * GRID;    // a rule just under the first line's type
+constexpr int16_t GRID_X0 = (SCREEN_W - (SCREEN_W / GRID - 1) * GRID) / 2;
+constexpr uint8_t GRID_PCT = 25;
+
+// Plain rows, as every list. (A stack of squared-paper sheets was tried
+// twice on 2026-12-16 and dropped at the user's request.)
 void drawRow(uint8_t idx, int16_t y) {
   gfx::fillRect(0, y, SCREEN_W, ui::ROW_H, gfx::WHITE);
   char line[LINE_CAP + 1];
   rowLine(idx, line);
-  ui::rowText(PAD_X, y, line);
+  int16_t x = PAD_X;
+  if (noteRow(idx) && Notes::remindAt((uint8_t)(idx - NEW_ROWS))) {
+    // The clock on the left of the words, its face on their caps.
+    clockIcon(x, y + ui::ROW_TEXT_DY - 1);
+    x += CLOCK_W + CLOCK_GAP;
+  }
+  ui::rowText(x, y, line);
   ui::rowEnd(y, false);
 }
 
@@ -319,22 +266,22 @@ void closeConfirm() {
   ask.close();
 }
 
-// What 1 does on the row picked: New Note makes one, a note opens.
+// What 1 does on the row picked: the New row makes one, a note opens.
 void drawListKeys() {
-  bool note = sel > 0;
-  ui::keys(note ? "Open" : "New note", "Back", "Desktop", note ? "Delete" : nullptr);
+  bool note = noteRow(sel);
+  ui::keys(note ? "Open" : "New", "Back", "Desktop", note ? "Delete" : nullptr);
 }
 
 void drawList() {
   gfx::fillRect(0, CONTENT_Y, SCREEN_W, SCREEN_H - CONTENT_Y, gfx::WHITE);
-  list.visible = VISIBLE;
+  list.visible = ui::listRows();
   list.row = drawRow;
   list.setCount(rowCount());
   list.paint();
   if (!Notes::count()) {
-    gfx::textCenter(SCREEN_W / 2, rowY(1) + 20, "No notes yet.", 2, gfx::BLACK);
-    gfx::textCenter(SCREEN_W / 2, rowY(1) + 50, "Press 1 on New Note and say it,", 1, gfx::BLACK);
-    gfx::textCenter(SCREEN_W / 2, rowY(1) + 64, "or tell the Assistant \"note: ...\".", 1, gfx::BLACK);
+    int16_t mid = (rowY(NEW_ROWS) + ui::contentBottom()) / 2;
+    gfx::textBCenter(SCREEN_W / 2, mid-24, "No notes yet", 2, gfx::BLACK);
+    gfx::textCenter(SCREEN_W / 2, mid+8, "Press 1 to dictate a note", 2, gfx::BLACK);
   }
   drawCount();
   drawListKeys();
@@ -344,10 +291,6 @@ void drawList() {
 // GRID apart, laid so a line of the 3x type fills two squares and sits on a
 // rule. The dots are the screen's own 25% dither, so where two rules cross
 // the dots agree (50% was tried: it fought the thin date line).
-constexpr int16_t GRID = BIG_LINE / 2;                       // 13 px
-constexpr int16_t GRID_Y0 = BIG_Y + 7 * 3 + 2 - 2 * GRID;    // a rule just under the first line's type
-constexpr int16_t GRID_X0 = (SCREEN_W - (SCREEN_W / GRID - 1) * GRID) / 2;
-constexpr uint8_t GRID_PCT = 25;
 // The whole screen since 2026-12-16: no bar, no rule, no key strip; the
 // title, the count and the key labels are written on the page.
 void squared() {
@@ -366,7 +309,8 @@ void noteChrome() {
   snprintf(v, sizeof(v), "%u/%u", (unsigned)(cur + 1), (unsigned)Notes::count());
   ui::bareChrome(true);
   ui::topBar("Notes", v);
-  ui::keys("Say again", "List", "Desktop", "Delete");
+  // Modify: say the note again, and it replaces this one in place.
+  ui::keys("Modify", "List", "Desktop", "Delete");
   ui::bareChrome(false);
 }
 
@@ -382,8 +326,11 @@ void notePage(uint8_t idx) {
   auto adv3 = [](char c) { return gfx::charW(c, 3, true); };
   auto adv2 = [](char c) { return gfx::charW(c, 2, true); };
   while (t[pos]) { pos = AssistantText::lineW(t, pos, line, LINE_CAP, LINE_W, adv3); ++lines; }
-  bool big = lines <= BIG_ROWS;
-  uint8_t rows = big ? BIG_ROWS : MID_ROWS;
+  // A reminder's line takes a row of the page from the note.
+  const uint32_t remind = Notes::remindAt(idx);
+  const uint8_t spare = (hideKeyHints ? 1 : 0) - (remind ? 1 : 0) + 1;
+  bool big = lines + 1 <= BIG_ROWS + spare;
+  uint8_t rows = (big ? BIG_ROWS : MID_ROWS) + spare - 1;
   int16_t pitch = big ? BIG_LINE : MID_LINE;
   pos = 0;
   uint8_t r = 0;
@@ -394,16 +341,40 @@ void notePage(uint8_t idx) {
   }
   // The date sits under the last line rather than at a fixed foot, so a short
   // note does not float above a gap with its date stranded at the bottom.
-  char stamp[24];
-  Clock::stampStr(Notes::savedAt(idx), stamp, sizeof(stamp));
+  int16_t y = BIG_Y + r * pitch + 8;
+  // Two times on one page read alike (2026-12-16), so each says what it is:
+  // the reminder's, bold beside the list's clock, "Reminder set for ...", and
+  // under it the date the note was written, "Written ...".
+  if (remind) {
+    char when[48] = "Reminder set for ", day[16], hm[8];
+    if (Clock::localValid()) {
+      Remind::dayStr(remind, Clock::epoch(), Clock::utcOffset(), day, sizeof(day));
+      Remind::timeStr(remind, Clock::utcOffset(), hm, sizeof(hm));
+      snprintf(when + strlen(when), sizeof(when) - strlen(when), "%s %s", day, hm);
+    } else strlcat(when, "a time not known yet", sizeof(when));
+    clockIcon(PAD_X, y - 2);
+    gfx::textB(PAD_X + CLOCK_W + CLOCK_GAP, y, when, 2, gfx::BLACK);
+    y += 26;
+  }
+  char stamp[32] = "Written ";
+  Clock::stampStr(Notes::savedAt(idx), stamp + 8, sizeof(stamp) - 8);
   // 1.5x since 2026-12-16 (it was the 1x face, hard to read at arm's length).
-  if (stamp[0]) gfx::textF(PAD_X, BIG_Y + r * pitch + 8, stamp, STAMP_S, false, gfx::BLACK);
+  if (stamp[8]) gfx::textF(PAD_X, y, stamp, STAMP_S, false, gfx::BLACK);
   Display::markRows(0, SCREEN_H - 1);
 }
 
 void drawNote() {
   notePage(cur);
   noteChrome();
+}
+
+void commitPending() {
+  if (pendingNote < 0) return;
+  cur = (uint8_t)pendingNote;
+  pendingNote = -1;
+  sliding = cachedPage = false;
+  Display::animate(false);
+  drawNote();
 }
 
 // ------------------------------------------------------------------ talk
@@ -444,7 +415,7 @@ Mascot::Mood talkMood() {
 void buildTalk() {
   char* t = talkText;
   size_t cap = sizeof(talkText);
-  if (talk == TK_SAVED) { snprintf(t, cap, "Saved:\n\n%s", heard); return; }
+  if (talk == TK_SAVED) { snprintf(t, cap, "Saved:\n\n%s%s%s", heard, heardWhen[0] ? "\n\n" : "", heardWhen); return; }
   if (talk == TK_FAILED) { snprintf(t, cap, "Not saved.\n%s.\n\nHold 1 to try again.", failWhy); return; }
   const char* q = Assistant::question();
   char shown[300];
@@ -470,17 +441,16 @@ void buildTalk() {
       else if (Net::state() != Net::ONLINE) snprintf(t, cap, "%s", Net::offlineMessage());
       else if (!Clock::valid()) snprintf(t, cap, "Syncing the time.\n\nWait a few seconds.");
       else snprintf(t, cap, redo ? "Hold 1 and say the\nnote again.\n\nIt replaces this one."
-                                  : "Hold 1 and say\nthe note.\n\nUp to %u\ncharacters.",
-                    (unsigned)Notes::TEXT_MAX);
+                                  : "Hold 1 and say\nthe note.\n\nSay when to remind\nyou, if you like:\ntomorrow at 5.");
   }
 }
 
 void drawTalkText() {
   buildTalk();
-  gfx::fillRect(TALK_X, TALK_Y, TALK_W, ROWS * TALK_PITCH, gfx::WHITE);
+  gfx::fillRect(TALK_X, TALK_Y, TALK_W, talkRows() * TALK_PITCH, gfx::WHITE);
   char line[LINE_CAP + 1];
   size_t pos = 0;
-  for (int r = 0; r < ROWS && talkText[pos]; ++r) {
+  for (int r = 0; r < talkRows() && talkText[pos]; ++r) {
     pos = AssistantText::lineW(talkText, pos, line, LINE_CAP, TALK_W,
                                [](char c) { return gfx::charW(c, TALK_S, false); });
     gfx::textF(TALK_X, TALK_Y + r * TALK_PITCH, line, TALK_S, false, gfx::BLACK);
@@ -494,13 +464,13 @@ void drawTalkText() {
 void drawTalk() {
   shownNet=Net::access(); shownReady=ready();
   gfx::fillRect(0, CONTENT_Y, SCREEN_W, SCREEN_H - CONTENT_Y, gfx::WHITE);
-  ui::topBar(redo ? "Say it again" : "New note", talkWord());
+  ui::topBar(redo ? "Modify" : "New note", talkWord());
   drawTalkText();
   bool busy = Assistant::busy();
   bool setup = talk!=TK_SAVED && Assistant::configured() && Net::needsSetup();
   ui::keys(busy ? "Let go: save" : setup ? "Network" : nullptr, busy ? "Cancel" : "Back", "Desktop",
            !busy && ready() && talk!=TK_SAVED ? "Talk" : nullptr);
-  Mascot::place(STAGE_X, STAGE_Y, STAGE_W, STAGE_H);
+  Mascot::place(STAGE_X, STAGE_Y, STAGE_W, STAGE_H + ui::extraHeight() / 2);
   Mascot::setMood(talkMood(), millis());
   Mascot::paint();
 }
@@ -540,11 +510,12 @@ void showAlert(const char* title, const char* why) {
   drawView();
 }
 
+// `again`: say note `cur` again (Modify).
 void openTalk(bool again) {
   if (Assistant::configured() && Net::access()==Net::DISCONNECTED) Net::joinBest();
   redo = again;
   talk = TK_LIVE;
-  heard[0] = 0;
+  heard[0] = heardWhen[0] = 0;
   Assistant::dismiss();                        // a stale result is not this note
   view = V_TALK;
   drawView();
@@ -552,7 +523,7 @@ void openTalk(bool again) {
 
 // Leaving a dictation in flight abandons it; leaving a finished one forgets it.
 void endTalk() {
-  if (Assistant::mode() != Assistant::NOTE) return;
+  if (Assistant::mode() == Assistant::CHAT) return;
   if (Assistant::busy()) Assistant::cancel();
   else Assistant::dismiss();
 }
@@ -560,22 +531,45 @@ void endTalk() {
 void closeTalk() {
   endTalk();
   if (redo) { view = V_NOTE; drawView(); }
-  else showList(talk == TK_SAVED ? 1 : 0);     // a new note is the newest
+  else showList(talk == TK_SAVED ? NEW_ROWS : ROW_NEW);   // a new note is the newest
 }
 
 // The note comes out of the Assistant once, here, and goes where this view was
 // opened for. Notes judges the limits; the Assistant only proposes.
+// A time said makes it a reminder, checked before anything is saved: a time
+// that cannot be set leaves the note as it was. Said again with no time, a
+// note keeps the reminder it had.
 void takeNote(uint32_t now) {
   const char* said = Assistant::note();
-  Notes::Result r = redo ? Notes::edit(cur, said) : Notes::add(said, Clock::epoch());
+  const uint32_t when = Assistant::noteAt();
   Notes::clean(said, heard, sizeof(heard));
+  heardWhen[0] = 0;
+  const char* bad = nullptr;
+  if (when) {
+    Remind::Result c = Remind::check(when);
+    if (c == Remind::PAST) bad = "That time has passed";
+    else if (c == Remind::TOO_FAR) bad = "That is over a year away";
+    else if (c != Remind::OK) bad = "The clock is not set yet";
+  }
+  Notes::Result r = Notes::OK;
+  if (!bad) {
+    r = redo ? Notes::edit(cur, said) : Notes::add(said, Clock::epoch(), when);
+    if (r == Notes::OK && redo && when) r = Notes::setRemind(cur, when);
+    if (r != Notes::OK) bad = Notes::why(r);
+  }
   Assistant::dismiss();
-  if (r == Notes::OK) {
+  if (!bad) {
     talk = TK_SAVED;
+    if (when) {
+      char day[16], hm[8];
+      Remind::dayStr(when, Clock::epoch(), Clock::utcOffset(), day, sizeof(day));
+      Remind::timeStr(when, Clock::utcOffset(), hm, sizeof(hm));
+      snprintf(heardWhen, sizeof(heardWhen), "Reminder set for %s %s", day, hm);
+    }
     Buzzer::sfx(SFX_SELECT, CAT_ALERT);
   } else {
     talk = TK_FAILED;
-    failWhy = Notes::why(r);
+    failWhy = bad;
     Buzzer::sfx(SFX_DENY, CAT_ALERT);
   }
   talkDoneAt = now;
@@ -594,7 +588,7 @@ bool talkEvent(const Event& e) {
       // Paint and flush the listening face before the microphone starts, as
       // the Assistant does: I2S bring-up stalls the loop for a moment.
       Mascot::setMood(Mascot::LISTEN, millis());
-      gfx::fillRect(TALK_X, TALK_Y, TALK_W, ROWS * TALK_PITCH, gfx::WHITE);
+      gfx::fillRect(TALK_X, TALK_Y, TALK_W, talkRows() * TALK_PITCH, gfx::WHITE);
       gfx::textF(TALK_X, TALK_Y, "Listening.", TALK_S, false, gfx::BLACK);
       Mascot::paint();
       Display::flushNow();
@@ -621,7 +615,7 @@ bool talkEvent(const Event& e) {
 void tickTalk(uint32_t now) {
   if (talk == TK_SAVED) {
     if (now - talkDoneAt >= SAVED_HOLD_MS) closeTalk();
-  } else if (talk == TK_LIVE && Assistant::mode() == Assistant::NOTE &&
+  } else if (talk == TK_LIVE && Assistant::mode() != Assistant::CHAT &&
              Assistant::state() == Assistant::READY) {
     takeNote(now);
   } else if (Assistant::state() != shownState || shownNet!=Net::access() || shownReady!=ready()) {
@@ -638,12 +632,14 @@ void tickTalk(uint32_t now) {
 void enter() {
   gfx::clear(gfx::WHITE);
   if (OS::returningFrom(&app_wifi)) { openTalk(redo); return; }
-  top = 0;
-  showList(0);
+  noteWheel.reset();
+  list.wheel.reset();
+  showList(sel);
 }
 
 void leave() {
   freeShots();
+  if (view == V_NOTE) list.select(cur + NEW_ROWS);
   if (view == V_TALK) endTalk();
   view = V_LIST;
 }
@@ -668,7 +664,38 @@ void deleteCurrent() {
   Notes::Result r = Notes::remove(cur);
   if (r != Notes::OK) { showAlert("Not deleted", Notes::why(r)); return; }
   Buzzer::sfx(SFX_BACK);
-  showList((uint8_t)(cur + 1));                // the row that slid into its place
+  showList((uint8_t)(cur + NEW_ROWS));         // the row that slid into its place
+}
+
+void startTurn(uint8_t n, int8_t direction, bool fast) {
+  sourceNote = cur;
+  rewinding = false;
+  // An interrupted turn already has its destination in shotB.
+  // Reuse it as the next source without landing or typesetting it again.
+  sliding = false;
+  if (!calmMotion) {
+    Display::animate(true);
+    if (!shotA) shotA = (uint8_t*)bigAlloc(SCREEN_BYTES);
+    if (!shotB) shotB = (uint8_t*)bigAlloc(SCREEN_BYTES);
+  }
+  const bool canTurn = !calmMotion && shotA && shotB;
+  if (canTurn && cachedPage) {
+    uint8_t* tmp = shotA; shotA = shotB; shotB = tmp;
+  } else if (canTurn) {
+    notePage(cur);
+    ui::takeScreen(shotA);
+  }
+  cur = (uint8_t)n;
+  if (!canTurn) { cachedPage = false; drawNote(); Display::animate(false); return; }
+  notePage(cur);
+  ui::takeScreen(shotB);
+  cachedPage = true;
+  slideDir = direction;
+  turnDuration = fast ? FAST_TURN_MS : (slideDir > 0 ? FLIP_MS : FLIP_BACK_MS)*10/(10+3*noteWheel.speed);
+  noteCurl = fast ? .94f : noteWheel.curl();
+  slideAt = millis() - FIRST_FRAME_MS;
+  sliding = true;
+  slideFrame(millis());
 }
 
 bool event(const Event& e) {
@@ -696,26 +723,40 @@ bool event(const Event& e) {
         // first is the last; the page still turns the way the wheel went.
         const int16_t count = Notes::count();
         if (count < 2) { Buzzer::sfx(SFX_DENY); return true; }
-        int16_t n = (int16_t)(((cur + e.v) % count + count) % count);
+        if (!e.v) return true;
+        const int8_t direction = e.v > 0 ? 1 : -1;
+        const uint32_t now = millis();
+        const bool rapid = direction == noteWheel.direction && now - noteWheel.last < 90;
+        int16_t delta = noteWheel.turn(e.v, now, count > 6);
+        // A fast detent must still advance on a short stack, even when
+        // acceleration or the encoder combines a whole lap in one event.
+        if (count <= 3 || delta % count == 0) delta = direction;
+        int16_t origin = pendingNote >= 0 ? pendingNote : cur;
+        pendingNote = -1;
+        int16_t n = (int16_t)(((origin + delta) % count + count) % count);
         Buzzer::sfx(SFX_TICK);
-        land(false);
-        if (!shotA) shotA = (uint8_t*)bigAlloc(SCREEN_BYTES);
-        if (!shotB) shotB = (uint8_t*)bigAlloc(SCREEN_BYTES);
-        if (!flipMem) flipMem = (float*)bigAlloc(FLIP_FLOATS * sizeof(float));
-        // Fast before the new note is set, not after: its type is the turn's
-        // first cost.
-        const bool canTurn = shotA && shotB && flipMem;
-        // Only the pages turn: both are kept bare, and the title and keys
-        // are set over every frame.
-        if (canTurn) { Display::animate(true); notePage(cur); ui::takeScreen(shotA); }
-        cur = (uint8_t)n;
-        if (!canTurn) { drawNote(); Display::animate(false); return true; }
-        notePage(cur);
-        ui::takeScreen(shotB);
-        slideDir = e.v > 0 ? 1 : -1;
-        slideAt = millis();
-        sliding = true;
-        slideFrame(slideAt);
+        if (n == cur) return true;
+        // Retrace the same physical leaf on reversal, including its curl.
+        uint32_t elapsed = millis() - slideAt;
+        if (sliding && direction != slideDir && n == sourceNote && elapsed < turnDuration) {
+          uint8_t* tmp = shotA; shotA = shotB; shotB = tmp;
+          sourceNote = cur; cur = (uint8_t)n;
+          slideDir = -slideDir;
+          rewinding = !rewinding;
+          slideAt = millis() - (turnDuration-elapsed);
+          return true;
+        }
+        // Keep one destination beyond the moving sheet. Each click updates
+        // it without restarting the animation or building a queue of turns.
+        if (sliding && direction == slideDir && elapsed < turnDuration) {
+          pendingNote = n == cur ? -1 : n;
+          if (turnDuration > FAST_TURN_MS) {
+            slideAt = now - elapsed * FAST_TURN_MS / turnDuration;
+            turnDuration = FAST_TURN_MS;
+          }
+          return true;
+        }
+        startTurn(n, direction, rapid || noteWheel.speed >= 2 || e.v > 1 || e.v < -1);
         return true;
       }
       case EV_SELECT:      openTalk(true); return true;
@@ -723,37 +764,37 @@ bool event(const Event& e) {
         // Asked in the list, on this note's row.
         gfx::fillRect(0, CONTENT_Y, SCREEN_W, SCREEN_H - CONTENT_Y, gfx::WHITE);
         list.setCount(rowCount());
-        list.select((uint8_t)(cur + 1));
+        list.select((uint8_t)(cur + NEW_ROWS));
         list.setCount(rowCount());
         openConfirm(V_NOTE);
         return true;
-      case EV_BACK:        showList((uint8_t)(cur + 1)); return true;
+      case EV_BACK:        showList((uint8_t)(cur + NEW_ROWS)); return true;
       default:             return true;
     }
   }
 
   switch (e.type) {
     case EV_ENC: {
-      bool wasNote = sel > 0;
+      uint8_t was = sel;
       if (!list.move(e.v)) { Buzzer::sfx(SFX_DENY); return true; }
       Buzzer::sfx(SFX_TICK);
-      if ((sel > 0) != wasNote) drawListKeys();
+      if (noteRow(sel) != noteRow(was) || !noteRow(sel)) drawListKeys();
       drawCount();
       return true;
     }
     case EV_SELECT:
-      if (sel == 0) {
+      if (!noteRow(sel)) {
         if (Notes::count() >= Notes::MAX) showAlert("Notes full", "Delete one to add another.");
         else openTalk(false);
       } else {
-        cur = (uint8_t)(sel - 1);
+        cur = (uint8_t)(sel - NEW_ROWS);
         view = V_NOTE;
         drawView();
       }
       return true;
     case EV_SELECT_LONG:
-      if (sel == 0) { Buzzer::sfx(SFX_DENY); return true; }
-      cur = (uint8_t)(sel - 1);
+      if (!noteRow(sel)) { Buzzer::sfx(SFX_DENY); return true; }
+      cur = (uint8_t)(sel - NEW_ROWS);
       list.stop();
       openConfirm(V_LIST);
       return true;

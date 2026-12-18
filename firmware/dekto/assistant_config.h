@@ -63,12 +63,16 @@ constexpr uint32_t STREAM_PAINT_MS = 100; // coalesce text deltas on the LCD
 constexpr int MAX_OUTPUT_TOKENS = 600;
 constexpr int HISTORY_TURNS = 3;
 constexpr int MIC_GAIN = 4; // linear PCM gain, clipped to signed 16-bit
-// Dictation that came out longer than a note may be. The model is made to call
-// save_note (tool_choice), so a reply in prose is not a possible outcome.
-constexpr char CONDENSE_INSTRUCTIONS[] =
-    "The user dictated a note for a small handheld. It is too long to save. Call save_note "
-    "once with a condensed version that keeps names, numbers, times and the intent, and "
-    "drops filler such as 'remind me to' or 'I need to'. Do not add anything.";
+// Dictation for Notes that is too long to save, or may say when to be
+// reminded. The model is made to call save_note (tool_choice), so a reply in
+// prose is not a possible outcome. 100 is Notes::TEXT_MAX.
+constexpr char NOTE_INSTRUCTIONS[] =
+    "The user dictated a note for a small handheld; it may also say when to be reminded of it. "
+    "Call save_note once. text: the note in the user's own words and language, condensed only "
+    "if it is over 100 characters (keep names, numbers and the intent), without the reminder's "
+    "time or 'remind me to'. time: when the user asked to be reminded, worked out from the local "
+    "date and time you are given, or an empty string if they named no time to be reminded at. "
+    "Do not add anything.";
 constexpr char INSTRUCTIONS[] =
     "You are a helpful assistant on a handheld with a small monochrome screen. "
     "Answer directly, normally in under 100 words unless more detail is requested. "

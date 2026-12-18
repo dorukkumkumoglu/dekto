@@ -90,8 +90,10 @@ void whistle(uint32_t now, float hz); // call while the tune lasts: it dances to
 // body. No stage needed and none disturbed.
 // WIDE, FLAT and SMILE are for the Weather app's portrait (startled, squinting
 // into fog, content).
-enum StillFace : uint8_t { STILL_HAPPY, STILL_OPEN, STILL_BLINK, STILL_WIDE, STILL_FLAT, STILL_SMILE };
+// CROSS is x x (soaked). `squash` (> 0 flattened, < 0 tall) and `lift` (px
+// off the floor) let a caller animate a still (Weather's reactions).
+enum StillFace : uint8_t { STILL_HAPPY, STILL_OPEN, STILL_BLINK, STILL_WIDE, STILL_FLAT, STILL_SMILE, STILL_CROSS };
 void still(int16_t cx, int16_t floorY, float scale, StillFace face = STILL_HAPPY,
-           float lookX = 0.35f, float lookY = 0.2f);
+           float lookX = 0.35f, float lookY = 0.2f, float squash = 0, float lift = 0);
 
 }  // namespace Mascot

@@ -34,7 +34,7 @@ namespace {
 // bounds the buffer.
 constexpr int16_t TEXT_W=240;
 constexpr int LINE_CAP=60;
-constexpr int ROWS=8;
+inline int rows() { return hideKeyHints ? 9 : 8; }
 constexpr int16_t ROW_Y0=CONTENT_Y+6, ROW_PITCH=20;
 // The question, the answer and the device's own lines are 19 px (gfx scale
 // 2.1): a step up from the 18 px body text elsewhere, for reading at arm's
@@ -51,7 +51,7 @@ constexpr int16_t LISTEN_LIFT=15;
 constexpr int16_t LISTEN_H=STAGE_H-LISTEN_LIFT;
 // Leant in, its body and side (83.5 + 12.8 px) still clear the bar's shadow.
 static_assert(STAGE_FLOOR-LISTEN_LIFT-CONTENT_Y-2>=(72+11)*1.16f,"no headroom to lean in up there");
-constexpr int16_t MARGIN=14;                                  // text and corner mascot, from the edges
+constexpr int16_t MARGIN=PAD_X;                                  // text and corner mascot, from the edges
 constexpr int16_t TEXT_X=MARGIN;
 constexpr float   SMALL_SIZE=0.62f;
 // The corner stage is set so the furthest right the mascot ever reaches is
@@ -106,6 +106,7 @@ static_assert(INTRO_TEXT_Y+INTRO_PITCH+14<=KEYS_SLIM,"intro prompt runs into the
 static_assert(CONTENT_Y+INTRO_H<=INTRO_TEXT_Y,"the intro stage runs into its prompt");
 constexpr float   INTRO_SIZE=1.38f;
 char text[6144];
+ui::Wheel answerWheel;
 uint16_t scroll=0;
 Assistant::State shown=Assistant::IDLE;
 // What stands between the screen and a question, if anything. Each has its own
@@ -125,8 +126,8 @@ Why why() {
 }
 Why whyShown=W_READY;
 uint32_t paintedRevision=0,lastPaint=0;
-char paintedLines[ROWS][LINE_CAP+1]={};
-bool paintedBold[ROWS]={};
+char paintedLines[9][LINE_CAP+1]={};
+bool paintedBold[9]={};
 // Where the answer starts in `text`; everything from here is drawn bold, so it
 // stands apart from your question and from the device's own messages. The text
 // before it always ends in a newline, so no line straddles the change.
@@ -164,17 +165,17 @@ uint16_t answerStart() {
 }
 uint16_t lastScroll() {
   // Even a one-line answer deserves the same position as it streams in.
-  uint16_t bottom=lineCount>ROWS ? lineCount-ROWS : 0;
+  uint16_t bottom=lineCount>rows() ? lineCount-rows() : 0;
   return bottom>answerStart() ? bottom : answerStart();
 }
 uint16_t thumbTotal=0, thumbScroll=0;
 void thumbAt(int16_t x) {
-  if (thumbTotal<=ROWS) return;
-  ui::scrollMark(x,ROW_Y0,ROWS*ROW_PITCH,thumbScroll,ROWS,thumbTotal);
+  if (thumbTotal<=rows()) return;
+  ui::scrollMark(x,ROW_Y0,rows()*ROW_PITCH,thumbScroll,rows(),thumbTotal);
 }
 void drawScrollMark(bool full) {
   int16_t x=layout==L_CORNER?THUMB_CORNER_X:THUMB_COL_X;
-  uint16_t total=lastScroll()+ROWS;
+  uint16_t total=lastScroll()+rows();
   if (!full && thumbTotal==total && thumbScroll==scroll) return;
   if (!full) thumbAt(x); // invert the old thumb back to white
   thumbTotal=total;
@@ -309,7 +310,7 @@ bool intro() {
 // The right of the panel, column to edge, bar to key bar: nothing else is
 // drawn there while the text keeps its narrow column, so the mascot clears
 // all of it, and hops between column and corner are never cut short.
-void clearRight() { Mascot::clearArea(RIGHT_X,CONTENT_Y,SCREEN_W-RIGHT_X,KEYS_SLIM-CONTENT_Y); }
+void clearRight() { Mascot::clearArea(RIGHT_X,CONTENT_Y,SCREEN_W-RIGHT_X,ui::contentBottom()-CONTENT_Y); }
 // Drawn over every mascot frame while it is in (or leaving) its column: the
 // column's scroll thumb, which its clearing covers.
 void mascotFront() { if (layout==L_COLUMN || layout==L_HOPPING) thumbAt(THUMB_COL_X); }
@@ -319,7 +320,7 @@ int16_t colH=STAGE_H;                       // the column stage it stands on now
 void toColumn(bool listening) {
   clearRight();
   Mascot::foreground(mascotFront);
-  int16_t h=listening?LISTEN_H:STAGE_H;
+  int16_t h=(listening?LISTEN_H:STAGE_H) + ui::extraHeight()/2;
   if (layout==L_CORNER || layout==L_HOPPING) Mascot::hopTo(STAGE_X,STAGE_Y,STAGE_W,h);
   else if (layout==L_COLUMN && h<colH) Mascot::hopTo(STAGE_X,STAGE_Y,STAGE_W,h);    // up: a hop
   else if (layout==L_COLUMN && h>colH) Mascot::moveTo(STAGE_X,STAGE_Y,STAGE_W,h);   // down: a drop
@@ -331,7 +332,7 @@ void stage() {
   if (intro()) {
     Mascot::clearArea(0,0,0,0);
     Mascot::foreground(nullptr);
-    Mascot::place(SAFE_X,CONTENT_Y,SCREEN_W-2*SAFE_X,INTRO_H,INTRO_SIZE);
+    Mascot::place(SAFE_X,CONTENT_Y,SCREEN_W-2*SAFE_X,INTRO_H + ui::extraHeight()/2,INTRO_SIZE);
     layout=L_INTRO;
   } else if (!answering()) {
     toColumn(Assistant::state()==Assistant::RECORDING);
@@ -364,8 +365,8 @@ void drawIntro() {
   else if (why()==W_JOINING) { a="Joining WiFi..."; b="one moment."; }
   else if (why()==W_OFFLINE) { a="Connect me to WiFi"; b="in Settings first."; }
   else if (!Clock::valid()) { a="Getting the time..."; b="one moment."; }
-  body(SCREEN_W/2-gfx::textFW(a,BODY_S,false)/2,INTRO_TEXT_Y,a);
-  body(SCREEN_W/2-gfx::textFW(b,BODY_S,false)/2,INTRO_TEXT_Y+INTRO_PITCH,b);
+  body(SCREEN_W/2-gfx::textFW(a,BODY_S,false)/2,INTRO_TEXT_Y + ui::extraHeight()/2,a);
+  body(SCREEN_W/2-gfx::textFW(b,BODY_S,false)/2,INTRO_TEXT_Y + ui::extraHeight()/2 + INTRO_PITCH,b);
   // Without a key, switch 1 opens the hotspot setup instead of listening.
   const char* back=OS::depth()>2?"Back":nullptr;
   if (!Assistant::configured()) ui::keys("Set key",back,"Desktop");
@@ -401,7 +402,7 @@ void draw(bool full=true, bool wheel=false, size_t anchor=SIZE_MAX) {
   }
   if (scroll>lastScroll()) scroll=lastScroll();
   char line[LINE_CAP+1]; size_t pos=startOf(scroll);
-  for (int row=0;row<ROWS;++row) {
+  for (int row=0;row<rows();++row) {
     line[0]=0;
     bool bold=false;
     if (text[pos]) pos=nextLine(pos,line,&bold,row);
@@ -462,7 +463,9 @@ void enter() {
   askedOnce=false; wantNetwork(millis());
   reading=false;
   layout=L_INTRO;             // arriving, it is placed where it belongs, not hopped there
-  scroll=0; draw();
+  answerWheel.reset();
+  if (Assistant::state()!=Assistant::READY) scroll=0;
+  draw();
 }
 // open_app: the confirmation stays up a moment, so it is seen, then the
 // screen asked for opens over this one (Back comes back here).
@@ -536,7 +539,8 @@ bool event(const Event& e) {
       if (Assistant::state()!=Assistant::CANCELLING) {
         if (answering()) reading=true;
         int last=lastScroll();
-        int next=static_cast<int>(scroll)+e.v;
+        int next=static_cast<int>(scroll)+answerWheel.turn(e.v,millis(),last>6);
+        if ((next<0 && !scroll) || (next>last && scroll==last)) Buzzer::sfx(SFX_DENY);
         scroll=static_cast<uint16_t>(next<0?0:next>last?last:next);
         draw(false,true);
       }

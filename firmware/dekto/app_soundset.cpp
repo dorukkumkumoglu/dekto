@@ -7,11 +7,7 @@
 // auditioned immediately — a volume control you cannot hear while setting it
 // is no use, and the same argument is the whole design of the pack row.
 //
-// **Five rows, and that is the ceiling**: ui::ROW_H is 35 and five of them are
-// exactly what clears the bottom margin. The pack row is here at the cost of
-// the old Test row, which played a C major scale — a diagnostic rather than a
-// setting, and redundant now that spinning a pack plays it as you go.
-#include "apps.h"
+#include "resetrow.h"
 #include "gfx.h"
 #include "ui.h"
 #include "icons.h"
@@ -20,17 +16,17 @@
 
 namespace {
 
-enum : uint8_t { R_MASTER, R_VOLUME, R_PACK, R_UI, R_APP, NROWS };
+enum : uint8_t { R_MASTER, R_VOLUME, R_PACK, R_UI, R_APP, R_RESET, NROWS };
 
-static_assert(NROWS * ui::ROW_H <= CONTENT_H - PAD_Y,
-              "a sixth row would run under the bottom margin");
 
 bool    editing = false;
 ui::List list;
+ResetRow resetRow;
 
 void drawRow(uint8_t i, int16_t y) {
   bool edit = editing && i == list.sel;
   switch (i) {
+    case R_RESET: ui::row(y, "Reset to defaults", "", false, false); break;
     case R_MASTER: ui::rowCheck(y, "Sound", cfg.sound, false); break;
     case R_VOLUME: ui::row(y, "Volume", Buzzer::volumeName(cfg.volume), false, edit); break;
     case R_PACK:   ui::row(y, "Sound pack", Buzzer::packName(cfg.sndPack), false, edit); break;
@@ -40,10 +36,11 @@ void drawRow(uint8_t i, int16_t y) {
 }
 
 void enter() {
+  resetRow.ask.shut();
   gfx::clear(gfx::WHITE);
   ui::topBar("Sound");
   editing = false;
-  list.visible = NROWS;
+  list.visible = ui::listRows();
   list.row = drawRow;
   list.setCount(NROWS);
   list.stop();
@@ -51,7 +48,7 @@ void enter() {
   ui::keys("Select", "Back", "Desktop");   // as on every other list screen
 }
 
-void tick(uint32_t now) { list.tick(now); }
+void tick(uint32_t now) { resetRow.tick(list, now, enter); }
 
 void leave() { settingsSaveNow(); }
 
@@ -77,7 +74,19 @@ bool adjust(uint8_t row, int16_t d) {
   return true;
 }
 
+void resetDefaults() {
+  cfg.sound = cfg.uiSounds = cfg.appSounds = true;
+  cfg.volume = VOL_MAX;
+  cfg.sndPack = 0;
+  Buzzer::setEnabled(true);
+  Buzzer::setVolume(cfg.volume);
+  Buzzer::setPack(cfg.sndPack);
+  Buzzer::setCategories(CAT_UI | CAT_APP);
+  settingsMarkDirty();
+}
+
 bool event(const Event& e) {
+  if (resetRow.handle(e, list, resetDefaults, enter)) return true;
   switch (e.type) {
     case EV_ENC:
       if (editing) {                       // wheel changes the value in place

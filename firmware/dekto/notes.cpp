@@ -2,12 +2,16 @@
 #include "assistant_text.h"
 #include <Preferences.h>
 #include <string.h>
+#include <stdlib.h>
 
 namespace Notes {
 namespace {
 
 struct Item {
   uint32_t at;
+  uint32_t remind;                // next ring, UTC epoch; 0 is none
+  uint32_t remindSet;             // when it was set for, snoozes aside
+  uint8_t  snoozes;
   char     text[TEXT_MAX + 1];
 };
 
@@ -20,7 +24,12 @@ struct Store {
   uint8_t count;
   Item    items[MAX];             // [0] is the newest
 };
-constexpr uint8_t MAGIC = 0x4F;
+constexpr uint8_t MAGIC = 0x50;
+
+// The layout before reminders, a hundred characters a note and no times.
+struct V2Item { uint32_t at; char text[TEXT_MAX + 1]; };
+struct V2Store { uint8_t magic; uint8_t count; V2Item items[MAX]; };
+constexpr uint8_t V2_MAGIC = 0x4F;
 
 // The first layout, with forty characters a note. Its notes are carried over
 // on the first boot after the limit grew, then saved in the new layout.
@@ -42,7 +51,7 @@ bool save() {
 
 void begin() {
   Preferences p;
-  static Store tmp;                // 1.7 KB: not on the setup() stack
+  static Store tmp;                // 1.9 KB: not on the setup() stack
   tmp = {};
   st = {};
   st.magic = MAGIC;
@@ -55,6 +64,23 @@ void begin() {
       for (uint8_t i = 0; i < tmp.count; i++) tmp.items[i].text[TEXT_MAX] = 0;
       st = tmp;
     }
+    return;
+  }
+  if (len == sizeof(V2Store)) {
+    // Once, so on the heap for the moment rather than held in RAM for good.
+    V2Store* v2 = (V2Store*)malloc(sizeof(V2Store));
+    size_t n = v2 ? p.getBytes("list", v2, sizeof(*v2)) : 0;
+    p.end();
+    if (n == sizeof(*v2) && v2->magic == V2_MAGIC && v2->count <= MAX) {
+      for (uint8_t i = 0; i < v2->count; i++) {
+        st.items[i].at = v2->items[i].at;
+        v2->items[i].text[TEXT_MAX] = 0;
+        memcpy(st.items[i].text, v2->items[i].text, strlen(v2->items[i].text) + 1);
+      }
+      st.count = v2->count;
+      save();                      // once, in the layout with reminders
+    }
+    free(v2);
     return;
   }
   if (len == sizeof(OldStore)) {
@@ -77,6 +103,9 @@ void begin() {
 uint8_t     count()            { return st.count; }
 const char* text(uint8_t i)    { return i < st.count ? st.items[i].text : ""; }
 uint32_t    savedAt(uint8_t i) { return i < st.count ? st.items[i].at : 0; }
+uint32_t    remindAt(uint8_t i)  { return i < st.count ? st.items[i].remind : 0; }
+uint32_t    remindSet(uint8_t i) { return i < st.count ? st.items[i].remindSet : 0; }
+uint8_t     snoozes(uint8_t i)   { return i < st.count ? st.items[i].snoozes : 0; }
 
 size_t clean(const char* in, char* out, size_t cap) {
   char folded[256];
@@ -108,7 +137,7 @@ Result check(const char* in, char* out) {
 }
 }  // namespace
 
-Result add(const char* in, uint32_t at) {
+Result add(const char* in, uint32_t at, uint32_t remind) {
   char t[TEXT_MAX + 1];
   Result r = check(in, t);
   if (r != OK) return r;
@@ -117,6 +146,7 @@ Result add(const char* in, uint32_t at) {
   memmove(&st.items[1], &st.items[0], st.count * sizeof(Item));
   st.items[0] = {};
   st.items[0].at = at;
+  st.items[0].remind = st.items[0].remindSet = remind;
   memcpy(st.items[0].text, t, strlen(t) + 1);
   st.count++;
   if (!save()) { st = was; return STORAGE; }
@@ -131,6 +161,16 @@ Result edit(uint8_t i, const char* in) {
   Store was = st;
   memset(st.items[i].text, 0, sizeof(st.items[i].text));
   memcpy(st.items[i].text, t, strlen(t) + 1);
+  if (!save()) { st = was; return STORAGE; }
+  return OK;
+}
+
+Result setRemind(uint8_t i, uint32_t at, uint32_t set, uint8_t snoozes) {
+  if (i >= st.count) return MISSING;
+  Store was = st;
+  st.items[i].remind = at;
+  st.items[i].remindSet = at ? (set ? set : at) : 0;
+  st.items[i].snoozes = at ? snoozes : 0;
   if (!save()) { st = was; return STORAGE; }
   return OK;
 }

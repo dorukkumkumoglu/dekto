@@ -5,12 +5,13 @@
 // The ids are what the model is offered (an enum in the open_app tool), so
 // they are words a request would use. The titles are for the confirmation.
 #pragma once
+#include "apps.h"
 #include <stdint.h>
 #include <string.h>
 
 namespace Launch {
 
-struct Target { const char* id; const char* title; };
+struct Target { const char* id; const char* title; uint8_t interfaceRow = 0xff; };
 
 inline constexpr Target TARGETS[] = {
   { "desktop",           "the desktop" },
@@ -31,12 +32,19 @@ inline constexpr Target TARGETS[] = {
   { "hotspot_setup",     "Hotspot setup" },
   { "ai_settings",       "AI settings" },
   { "sound_settings",    "Sound" },
+  { "interface_settings", "Interface" },
   { "microphone_test",   "Microphone test" },
-  { "about",             "About" },
-  { "font",              "Font in Settings" },
-  { "invert_screen",     "Invert screen in Settings" },
-  { "reverse_wheel",     "Reverse wheel in Settings" },
-  { "sleep_timeout",     "Sleep in Settings" },
+  { "about",             "About device" },
+  { "font", "Font in Interface", InterfaceRow::FONT },
+  { "invert_screen", "Invert screen in Interface", InterfaceRow::INVERT },
+  { "reverse_wheel", "Reverse wheel in Interface", InterfaceRow::WHEEL },
+  { "limit_animations", "Limit animations in Interface", InterfaceRow::CALM },
+  { "clock_opens_on", "Clock opens on in Interface", InterfaceRow::CLOCK },
+  { "full_screen_clock", "Full-screen clock in Interface", InterfaceRow::FULL },
+  { "wheel_speed", "Wheel speed in Interface", InterfaceRow::SPEED },
+  { "hide_key_hints", "Hide key hints in Interface", InterfaceRow::KEYS },
+  { "sleep_timeout",     "Sleep after" },
+  { "always_on_clock",   "Always-on clock in Interface", InterfaceRow::ALWAYS_ON },
   { "clear_high_scores", "Clear high scores in Settings" },
 };
 inline constexpr uint8_t COUNT = sizeof(TARGETS) / sizeof(TARGETS[0]);

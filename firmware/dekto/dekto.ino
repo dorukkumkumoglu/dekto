@@ -69,8 +69,8 @@ void setup() {
   settingsLoad();
   Alarm::begin();          // after the settings, which hold its time
   Timer::begin();          // after the settings, which hold its length
-  Remind::begin();         // its own NVS blob, read once
   Notes::begin();          // its own NVS blob, read once
+  Remind::begin();         // reminders are notes now: after Notes, to carry old ones over
 
   // Woken by the sleep timer: no splash, no chime. The first OS loop sees the
   // alarm, the timer or a reminder due and rings it over the desktop.

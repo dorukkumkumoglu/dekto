@@ -36,6 +36,8 @@
 // when the stories are stale (or a picture is still missing), and goes back
 // down on the way out if this screen was what brought it up.
 #include "apps.h"
+#include "page_turn.h"
+#include "settings.h"
 #include "gfx.h"
 #include "ui.h"
 #include "icons.h"
@@ -56,7 +58,7 @@
 namespace {
 
 constexpr int16_t TOP = 0;                      // no top bar
-constexpr int16_t VIEW_H = KEYS_SLIM - TOP;
+inline int16_t viewH() { return ui::contentBottom() - TOP; }
 constexpr uint32_t GIVE_UP_MS = 25000;
 
 // The story screen.
@@ -68,10 +70,10 @@ constexpr int16_t PARA_GAP = 10;                // between the story's paragraph
 // The paper.
 constexpr int16_t DESK = 4;                     // desk rows above and below the sheet
 constexpr int16_t SHEET_Y = TOP + DESK;
-constexpr int16_t SHEET_H = VIEW_H - 2 * DESK;
+inline int16_t sheetH() { return viewH() - 2 * DESK; }
 constexpr int16_t PAGE_W = SCREEN_W / 2, SPINE = PAGE_W;
 constexpr int16_t PAGE_B = PAGE_W / 8;          // a page's bytes of a framebuffer row
-constexpr size_t  PAGE_BYTES = (size_t)PAGE_B * SHEET_H;
+constexpr size_t  PAGE_BYTES = (size_t)PAGE_B * (SCREEN_H - TOP - 2 * DESK);
 constexpr int16_t OUT_M = 12, IN_M = 10;        // margins: the outer edge, the fold
 constexpr int16_t COL_W = PAGE_W - OUT_M - IN_M;
 constexpr int16_t THUMB_STRIDE = (News::THUMB_W + 7) / 8;
@@ -83,15 +85,8 @@ static_assert(COL_W == News::THUMB_W, "a picture is the column's width");
 static_assert(PAGE_W % 8 == 0, "a page is whole bytes of a row");
 
 // The turn.
-// 640 and 300 until 2026-12-16, when the turn felt like it lagged.
-constexpr uint32_t TURN_MS = 420, TURN_FAST_MS = 220;
-constexpr uint32_t OPEN_MS = 520;               // the folded paper opening (760 until 2026-12-16: not snappy)
-constexpr float    CAM = 1500;                  // eye to sheet, px: how much the leaf grows as it rises
-constexpr float    LEAD = 0.35f;                // how far the free edge runs ahead of the fold
-constexpr float    CURL = 1.7f;                 // >1 puts the bend out toward the free edge
-constexpr int      LEAF_SHADE = 11;             // of 16: the leaf turned right away from the light
-constexpr float    LIGHT_X = -0.35f, LIGHT_Z = 0.94f;   // the lamp: in front, over the left shoulder
-
+constexpr uint32_t TURN_MS = 280, TURN_FAST_MS = 160;
+constexpr uint32_t OPEN_MS = 360, FIRST_FRAME_MS = 24;
 enum Screen : uint8_t { LIST, STORY };
 Screen   screen = LIST;
 uint8_t  sel = 0;                    // the story picked on the spread
@@ -110,10 +105,17 @@ uint8_t  hl = 0;                     // the page the selection rests on, 0 left
 bool     turning = false, stale = false, moving = false;
 bool     opening = false;            // the turn is the paper opening: eased out, off at once
 int8_t   turnDir = 0;
+int16_t  destination = 0;  // the spread actually rendered into buf[2..3]
 uint32_t turnAt = 0, turnMs = TURN_MS;
 // The paper goes round (2026-12-16, as everything paged sideways does): past
 // the last story is the first again. So which way to turn is the wheel's last
 // direction, not which spread number is bigger, and spreads count modulo.
+ui::Wheel newsWheel, articleWheel;
+float turnCurl = 1;
+bool rewinding = false;
+bool restoreSpread = false;
+uint32_t savedGeneration = 0;
+int16_t storyOffsets[News::MAX] = {};
 int8_t   wheelDir = 1;
 int16_t  spreads() { return (int16_t)((News::count() + 1) / 2); }
 int16_t  spreadAt(int16_t s) { const int16_t n = spreads(); return n ? (int16_t)(((s % n) + n) % n) : 0; }
@@ -172,7 +174,7 @@ int setText(const char* t, int16_t x, int16_t y, int16_t w, int maxLines, float 
 
 // The story screen's 2x text.
 int wrap(const char* t, int16_t x, int16_t y, int16_t w, int maxLines, bool bold) {
-  return setText(t, x, y, w, maxLines, 2, bold, PITCH, false, true, TOP - PITCH + 1, KEYS_SLIM);
+  return setText(t, x, y, w, maxLines, 2, bold, PITCH, false, true, TOP - PITCH + 1, ui::contentBottom());
 }
 
 // A 1-bit picture packed like the framebuffer, at any x, inside the clip.
@@ -223,25 +225,28 @@ bool havePages() {
     b = (uint8_t*)heap_caps_malloc(PAGE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
     if (!b) b = (uint8_t*)malloc(PAGE_BYTES);
-    if (!b) return false;
+    if (!b) {
+      for (auto& page : buf) { free(page); page = nullptr; }
+      return false;
+    }
   }
   return true;
 }
 
 void grabPage(uint8_t side, uint8_t* b) {
-  for (int16_t r = 0; r < SHEET_H; r++) memcpy(b + r * PAGE_B, &Display::fb[SHEET_Y + r][side * PAGE_B], PAGE_B);
+  for (int16_t r = 0; r < sheetH(); r++) memcpy(b + r * PAGE_B, &Display::fb[SHEET_Y + r][side * PAGE_B], PAGE_B);
 }
 void putPage(uint8_t side, const uint8_t* b) {
-  for (int16_t r = 0; r < SHEET_H; r++) memcpy(&Display::fb[SHEET_Y + r][side * PAGE_B], b + r * PAGE_B, PAGE_B);
+  for (int16_t r = 0; r < sheetH(); r++) memcpy(&Display::fb[SHEET_Y + r][side * PAGE_B], b + r * PAGE_B, PAGE_B);
 }
 
 // Page i of the paper (story i) on `side`, into `out`. Past the last story is
 // the back page.
 void drawPage(uint8_t i, uint8_t side, uint8_t* out, const uint8_t* thumbnail) {
   const int16_t x0 = side * PAGE_W, tx = x0 + (side ? IN_M : OUT_M);
-  const int16_t foot = SHEET_Y + SHEET_H - FOOT;
-  gfx::clipRows(SHEET_Y, SHEET_Y + SHEET_H);
-  gfx::fillRect(x0, SHEET_Y, PAGE_W, SHEET_H, gfx::WHITE);
+  const int16_t foot = SHEET_Y + sheetH() - FOOT;
+  gfx::clipRows(SHEET_Y, SHEET_Y + sheetH());
+  gfx::fillRect(x0, SHEET_Y, PAGE_W, sheetH(), gfx::WHITE);
   int16_t y = SHEET_Y + 5;
   char num[6], left[20];
   snprintf(num, sizeof(num), "%u", (unsigned)(i + 1));
@@ -252,8 +257,8 @@ void drawPage(uint8_t i, uint8_t side, uint8_t* out, const uint8_t* thumbnail) {
   gfx::hline(tx, y + 12, COL_W, gfx::BLACK);
   y += 18;
   if (i >= News::count()) {
-    gfx::textBCenter(tx + COL_W / 2, SHEET_Y + SHEET_H / 2 - 7, "That's all", 2, gfx::BLACK);
-    gfx::textCenter(tx + COL_W / 2, SHEET_Y + SHEET_H / 2 + 16, "Hold Open for the latest", 1, gfx::BLACK);
+    gfx::textBCenter(tx + COL_W / 2, SHEET_Y + sheetH() / 2 - 7, "That's all", 2, gfx::BLACK);
+    gfx::textCenter(tx + COL_W / 2, SHEET_Y + sheetH() / 2 + 16, "Hold Open for the latest", 1, gfx::BLACK);
   } else {
     // Headline first. Spend spare space on a photo and only then a summary.
     const char* sum = News::summary(i);
@@ -297,12 +302,12 @@ bool spreadChanged() {
 // The desk around the sheet, and the fold.
 void desk() {
   gfx::gray50(0, TOP, SCREEN_W, DESK);
-  gfx::gray50(0, SHEET_Y + SHEET_H, SCREEN_W, DESK);
+  gfx::gray50(0, SHEET_Y + sheetH(), SCREEN_W, DESK);
 }
 void fold() {
-  gfx::darken(SPINE - 4, SHEET_Y, 4, SHEET_H, 25);
-  gfx::darken(SPINE + 1, SHEET_Y, 3, SHEET_H, 25);
-  gfx::vline(SPINE, SHEET_Y, SHEET_H, gfx::BLACK);
+  gfx::darken(SPINE - 4, SHEET_Y, 4, sheetH(), 25);
+  gfx::darken(SPINE + 1, SHEET_Y, 3, sheetH(), 25);
+  gfx::vline(SPINE, SHEET_Y, sheetH(), gfx::BLACK);
 }
 
 // The spread at rest, with the selection on it.
@@ -313,126 +318,32 @@ void present() {
   fold();
   // The selection: a black bar under its page, filling the desk's rows there,
   // stopping a pixel short of the fold.
-  gfx::fillRect(hl ? SPINE + 1 : 0, SHEET_Y + SHEET_H, PAGE_W - 1, DESK, gfx::BLACK);
-  Display::markRows(TOP, KEYS_SLIM - 1);
+  gfx::fillRect(hl ? SPINE + 1 : 0, SHEET_Y + sheetH(), PAGE_W - 1, DESK, gfx::BLACK);
+  Display::markRows(TOP, ui::contentBottom() - 1);
 }
 
 // ------------------------------------------------------------------ the turn
-// A 4x4 ordered dither: shade in 16 steps, steady from frame to frame.
-constexpr uint8_t BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-
-inline void ink(int16_t x, int16_t y, bool white) {
-  uint8_t& b = Display::fb[y][x >> 3];
-  uint8_t m = (uint8_t)(1u << (x & 7));
-  if (white) b |= m; else b &= (uint8_t)~m;
+// Start moving immediately and slow into the landing.
+float turnEase(float x) {
+  x = x < 0 ? 0 : x > 1 ? 1 : x;
+  return x * (1.35f + x * (.3f - .65f*x));
 }
-
-// Shadow on the page under the leaf: columns [x0, x1), darkest at `from`.
-void shadow(int16_t from, int16_t to, float level) {
-  int16_t a = from < to ? from : to, b = from < to ? to : from;
-  float w = (float)(b - a);
-  if (w < 1 || level < 0.5f) return;
-  for (int16_t x = a; x < b; x++) {
-    if (x < 0 || x >= SCREEN_W) continue;
-    float q = 1 - fabsf((float)(x - from)) / w;
-    int lv = (int)(level * q * q + 0.5f);
-    if (lv <= 0) continue;
-    for (int16_t y = SHEET_Y; y < SHEET_Y + SHEET_H; y++)
-      if (BAYER[y & 3][x & 3] < lv) ink(x, y, false);
-  }
-}
-
-float smooth01(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
 // The opening's: moving from the first frame, settling gently (as Notes' turn).
 float easeOut01(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; const float u = 1 - x; return 1 - u * u; }
 
 // One frame of the turn, `t` from 0 to 1.
 void drawTurn(float t) {
-  // `front` is the face that is up while the leaf lies on the right, `back`
-  // the one up once it lies on the left.
+  // Front is the departing page, back is the arriving one.
   const uint8_t *baseL, *baseR, *front, *back;
   if (turnDir > 0) { baseL = buf[0]; baseR = buf[3]; front = buf[1]; back = buf[2]; }
-  else             { baseL = buf[2]; baseR = buf[1]; front = buf[3]; back = buf[0]; }
-
-  // The leaf's angle off the right-hand page: the free edge's and the fold's.
-  float (*ease)(float) = opening ? easeOut01 : smooth01;
-  float e = ease(t * (1 + LEAD)), f = ease(t * (1 + LEAD) - LEAD);
-  if (turnDir < 0) { e = 1 - e; f = 1 - f; }
-  const float aE = (float)M_PI * e, aF = (float)M_PI * f;
-
-  // Walk the leaf out from the fold, half a pixel at a time, to where each
-  // step lands on the screen.
-  constexpr int SS = 2, N = PAGE_W * SS;
-  static float sx[N + 1], sz[N + 1], sa[N];
-  float X = 0, Z = 0, xmin = SPINE, xmax = SPINE, zmax = 0;
-  sx[0] = SPINE; sz[0] = 0;
-  for (int i = 1; i <= N; i++) {
-    float a = aF + (aE - aF) * powf((i - 0.5f) / N, CURL);
-    sa[i - 1] = a;
-    X += cosf(a) / SS; Z += sinf(a) / SS;
-    sx[i] = SPINE + X * CAM / (CAM - Z); sz[i] = Z;
-    if (sx[i] < xmin) xmin = sx[i];
-    if (sx[i] > xmax) xmax = sx[i];
-    if (Z > zmax) zmax = Z;
-  }
+  else             { baseL = buf[2]; baseR = buf[1]; front = buf[0]; back = buf[3]; }
 
   desk();
   putPage(0, baseL);
   putPage(1, baseR);
   fold();
-  // The shadow falls just past the leaf: tight and dark while it is near the
-  // page, wide and soft once it stands up.
-  float lift = zmax < 8 ? zmax / 8 : 1;
-  float sw = 3 + zmax * 0.22f, sl = lift * (11 - zmax * 0.03f);
-  if (xmax > SPINE + 1) shadow((int16_t)xmax, (int16_t)(xmax + sw), sl);
-  if (xmin < SPINE - 1) shadow((int16_t)xmin, (int16_t)(xmin - sw), sl);
-
-  // The leaf, a column at a time. Where it curls over itself the nearer part
-  // wins: every column keeps the height of what it drew last.
-  static float zb[SCREEN_W];
-  for (auto& z : zb) z = -1;
-  const float cy = SHEET_H * 0.5f;
-  for (int i = 0; i < N; i++) {
-    float x0 = sx[i], x1 = sx[i + 1], dx = x1 - x0;
-    float z = (sz[i] + sz[i + 1]) * 0.5f, k = CAM / (CAM - z);
-    bool up = dx >= 0;                        // the front faces the screen
-    const uint8_t* src = up ? front : back;
-    int16_t s = (int16_t)(i / SS);
-    int16_t u = up ? s : (int16_t)(PAGE_W - 1 - s);
-    // Lit by how squarely the face that shows meets the lamp.
-    float nx = -sinf(sa[i]), nz = cosf(sa[i]);
-    if (!up) { nx = -nx; nz = -nz; }
-    float lit = nx * LIGHT_X + nz * LIGHT_Z;
-    if (lit < 0) lit = 0;
-    if (lit > LIGHT_Z) lit = LIGHT_Z;
-    int lv = (int)(LEAF_SHADE * powf(1 - lit / LIGHT_Z, 1.4f) + 0.5f);
-    bool edge = i >= N - SS;                  // its free edge, drawn as a line
-    float half = cy * k;
-    int16_t top = (int16_t)ceilf(cy - half), bot = (int16_t)floorf(cy + half - 0.01f);
-    bool topEdge = top >= -DESK, botEdge = bot < SHEET_H + DESK;
-    if (top < -DESK) top = -DESK;
-    if (bot > SHEET_H + DESK - 1) bot = SHEET_H + DESK - 1;
-    int16_t a = (int16_t)floorf(x0 < x1 ? x0 : x1), b = (int16_t)floorf(x0 < x1 ? x1 : x0);
-    for (int16_t x = a; x <= b; x++) {
-      if (x < 0 || x >= SCREEN_W || z < zb[x]) continue;
-      zb[x] = z;
-      // The page row under each screen row, a step of 1/k at a time: no
-      // divide per pixel.
-      const float ik = 1 / k;
-      float vf = cy + (top + 0.5f - cy) * ik;
-      for (int16_t y = top; y <= bot; y++, vf += ik) {
-        int16_t v = (int16_t)vf;
-        if (v < 0) v = 0;
-        if (v >= SHEET_H) v = SHEET_H - 1;
-        bool w = (src[v * PAGE_B + (u >> 3)] >> (u & 7)) & 1;
-        int16_t sy = (int16_t)(SHEET_Y + y);
-        if (w && BAYER[sy & 3][x & 3] < lv) w = false;
-        if (edge || (y == top && topEdge) || (y == bot && botEdge)) w = false;
-        ink(x, sy, w);
-      }
-    }
-  }
-  Display::markRows(TOP, KEYS_SLIM - 1);
+  PageTurn::draw<PAGE_W, SPINE>(front, back, SHEET_Y, sheetH(), opening ? easeOut01(t) : turnEase(t), turnDir < 0, turnCurl);
+  Display::markRows(TOP, ui::contentBottom() - 1);
 }
 
 // Full speed while the paper moves; back down the moment it rests: the
@@ -449,8 +360,8 @@ void motionPower(bool on) {
 // story's picture and headline.
 void drawCover(uint8_t* out) {
   const int16_t tx = PAGE_W + IN_M, cx = tx + COL_W / 2;
-  gfx::clipRows(SHEET_Y, SHEET_Y + SHEET_H);
-  gfx::fillRect(PAGE_W, SHEET_Y, PAGE_W, SHEET_H, gfx::WHITE);
+  gfx::clipRows(SHEET_Y, SHEET_Y + sheetH());
+  gfx::fillRect(PAGE_W, SHEET_Y, PAGE_W, sheetH(), gfx::WHITE);
   int16_t y = SHEET_Y + 7;
   const char* mast = "The World";
   const uint8_t ms = gfx::textBW(mast, 3) <= COL_W ? 3 : 2;
@@ -468,7 +379,7 @@ void drawCover(uint8_t* out) {
   y += 7;
   if (News::count()) {
     const uint8_t* th = News::thumb(0);
-    int16_t h = (int16_t)(SHEET_Y + SHEET_H - FOOT - y - 2 * PITCH - 2);
+    int16_t h = (int16_t)(SHEET_Y + sheetH() - FOOT - y - 2 * PITCH - 2);
     if (h > News::THUMB_H) h = News::THUMB_H;
     if (News::hasPicture(0) && h >= PIC_MIN) {
       if (th) blit(th + (News::THUMB_H - h) / 2 * THUMB_STRIDE, tx, y, News::THUMB_W, h, THUMB_STRIDE);
@@ -488,16 +399,18 @@ void drawCover(uint8_t* out) {
 // and page 2 open under it. (It lay on the left and opened rightward at
 // first; the user wanted it this way round.)
 void openPaper() {
+  motionPower(true);
   sel = 0; hl = 0;
   drawSpread(0, 2);                           // where it opens to
-  gfx::gray50(0, SHEET_Y, PAGE_W, SHEET_H);
+  gfx::gray50(0, SHEET_Y, PAGE_W, sheetH());
   grabPage(0, buf[0]);                        // bare desk on the left
   drawCover(buf[1]);                          // the front, on the right
   drawnThumb[0] = drawnThumb[1] = nullptr;
   shown = spreadAt(-1);                       // a turn forward from the last lands on 0
   wheelDir = 1;
   News::focus(0);
-  motionPower(true);
+  turnCurl = 1;
+  destination = 0;
   turning = true; opening = true; turnDir = 1; turnAt = millis(); turnMs = OPEN_MS;
   drawTurn(0);
 }
@@ -505,12 +418,13 @@ void openPaper() {
 // The turn's end: the spread it brought in is the one on show.
 void land() {
   if (!turning) return;
+  if (rewinding) { turning = rewinding = false; return; }
   for (uint8_t k = 0; k < 2; k++) {
     uint8_t* t = buf[k]; buf[k] = buf[k + 2]; buf[k + 2] = t;
     const uint8_t* thumb = drawnThumb[k];
     drawnThumb[k] = drawnThumb[k+2]; drawnThumb[k+2] = thumb;
   }
-  shown = spreadAt((int16_t)(shown + turnDir));
+  shown = spreadAt(destination);
   turning = opening = false;
 }
 
@@ -531,23 +445,34 @@ void motion(uint32_t now) {
     // opening landed at once on the device (2026-12-16).
     const int32_t since = (int32_t)(now - turnAt);
     const uint32_t ms = since > 0 ? (uint32_t)since : 0;
-    if (ms < turnMs) { drawTurn((float)ms / (float)turnMs); return; }
+    if (ms < turnMs) { drawTurn((float)(rewinding ? turnMs-ms : ms) / turnMs); return; }
     land();                                   // still fast: another turn may follow at once
     hl = turnDir > 0 ? 0 : 1;
     if (stale) { stale = false; drawSpread(shown, 0); }
     redraw = true;
   }
   int16_t want = sel / 2;
+  if (want != shown && calmMotion) {          // Limit animations: the spread, no turn
+    shown = want;
+    drawSpread(shown, 0);
+    hl = sel & 1;
+    present();
+    motionPower(false);
+    return;
+  }
   if (want != shown) {
     const int8_t dir = wheelDir;
     const int16_t steps = spreadAt((int16_t)((want - shown) * dir));   // turns to go, this way
     // Fast before the new pages are set: their type is most of a turn's first
     // frame, and it used to be set at the idle clock, which read as lag.
     motionPower(true);
-    drawSpread(spreadAt((int16_t)(shown + dir)), 2);
-    turning = true; turnDir = dir; turnAt = millis();
-    turnMs = steps > 1 ? TURN_FAST_MS : TURN_MS;
-    drawTurn(0);
+    // Coalesce a fast spin into one turn to the latest requested spread.
+    destination = want;
+    drawSpread(destination, 2);
+    turning = true; turnDir = dir; turnAt = millis() - FIRST_FRAME_MS;
+    turnCurl = newsWheel.curl();
+    turnMs = steps > 1 ? TURN_FAST_MS : TURN_MS - 40 * newsWheel.speed;
+    drawTurn((float)FIRST_FRAME_MS / turnMs);
     return;
   }
   uint8_t side = sel & 1;
@@ -556,20 +481,91 @@ void motion(uint32_t now) {
   motionPower(false);
 }
 
+// Reuse the spread buffers while the feed is empty. The two pages repeat
+// across the binding, so a new turn starts on the same spread the previous
+// one landed on. No text layout in the moving paper.
+bool loadingPaper = false, emptyOnline = false;
+uint32_t loadingAt = 0, loadingFrame = 0;
+constexpr uint32_t LOADING_PERIOD = 780, LOADING_FRAME = 50;
+
+// A story page as drawPage lays one out, with grey where the words will be
+// (2026-12-16; it was two columns of short bars, nothing like the pages that
+// came): the running head over its rule, the picture's waiting frame, a
+// headline of `lines` bold lines and the summary under it to the foot.
+void loadingPage(uint8_t side, int lines) {
+  const int16_t x0 = side * PAGE_W, tx = x0 + (side ? IN_M : OUT_M);
+  const int16_t foot = SHEET_Y + sheetH() - FOOT;
+  gfx::fillRect(x0, SHEET_Y, PAGE_W, sheetH(), gfx::WHITE);
+  int16_t y = SHEET_Y + 5;
+  // The page number and the date (or "World"), each at its end of the line.
+  const int16_t lw = side ? 30 : 7, rw = side ? 7 : 64;
+  gfx::darken(tx, y, lw, 7, 50);
+  gfx::darken(tx + COL_W - rw, y, rw, 7, 50);
+  gfx::hline(tx, y + 12, COL_W, gfx::BLACK);
+  y += 18;
+  const int16_t head = (int16_t)((lines - 1) * HEAD_PITCH + 14);
+  const int16_t keep = lines <= 3 ? (int16_t)(BODY_PITCH + 10 + 6) : 0;
+  int16_t h = (int16_t)(foot - y - 7 - head - keep);
+  if (h > News::THUMB_H) h = News::THUMB_H;
+  if (h >= PIC_MIN) { placeholder(tx, y, COL_W, h); y += h + 7; }
+  // The headline: 2x bold, so 14 px of grey a line, the last one short.
+  static const uint8_t HEAD_PCT[] = { 100, 92, 58 };
+  for (int l = 0; l < lines; l++) {
+    const uint8_t pct = l == lines - 1 ? HEAD_PCT[2] : HEAD_PCT[l & 1];
+    gfx::darken(tx, y + l * HEAD_PITCH, (int16_t)(COL_W * pct / 100), 14, 50);
+  }
+  y += head + 6;
+  // A short summary in the 1x face, a 7 px line of grey each, as most are.
+  for (int l = 0; l < 3 && y + 7 <= foot; l++, y += BODY_PITCH)
+    gfx::darken(tx, y, (int16_t)(COL_W * (l == 2 ? 62 : 96) / 100), 7, 25);
+}
+
+void loadingSpread() {
+  for (uint8_t side = 0; side < 2; ++side) {
+    loadingPage(side, side ? 3 : 2);
+    grabPage(side, buf[side]);
+    memcpy(buf[side+2], buf[side], PAGE_B * sheetH());
+  }
+  turnDir = 1;
+  turnCurl = 1;
+  loadingAt = millis();
+}
+
+void loadingDraw(uint32_t now) {
+  loadingFrame = now;
+  drawTurn(float((now-loadingAt) % LOADING_PERIOD) / LOADING_PERIOD);
+  // Just the words over the turning paper (2026-12-16; they sat in a black
+  // box): a 2 px white halo, as the key tags have, keeps them off the print.
+  const char* label = "Getting the news";
+  int mid = TOP + viewH()/2;
+  for (int dy = -2; dy <= 2; dy++)
+    for (int dx = -2; dx <= 2; dx++)
+      if ((dx || dy) && dx*dx + dy*dy <= 5) gfx::textBCenter(SCREEN_W/2 + dx, mid-9 + dy, label, 2, gfx::WHITE);
+  gfx::textBCenter(SCREEN_W/2, mid-9, label, 2, gfx::BLACK);
+}
+
 void drawEmpty() {
-  gfx::fillRect(0, TOP, SCREEN_W, VIEW_H, gfx::WHITE);
+  emptyOnline = Net::state()==Net::ONLINE;
+  loadingPaper = busy && emptyOnline && !News::have() && !calmMotion && havePages();
+  if (loadingPaper) {
+    loadingSpread();
+    loadingDraw(loadingAt);
+    return;
+  }
+  gfx::fillRect(0, TOP, SCREEN_W, viewH(), gfx::WHITE);
   const char* line = Net::state()!=Net::ONLINE ? Net::offlineMessage() : busy ? "Getting the news"
                    : News::failed() ? "Could not get the news"
                    : "No news yet";
-  gfx::textBCenter(SCREEN_W / 2, TOP + VIEW_H / 2 - 7, line, 2, gfx::BLACK);
+  gfx::textBCenter(SCREEN_W / 2, TOP + viewH() / 2 - 7, line, 2, gfx::BLACK);
 }
 
 // The spread with the selection on it, from scratch.
 void drawList() {
+  loadingPaper = false;
   stopMotion();
   const bool wasEmpty = shown < 0;
   if (!News::have() || !havePages()) { shown = -1; drawEmpty(); return; }
-  if (wasEmpty) { openPaper(); return; }
+  if (wasEmpty && !restoreSpread && !calmMotion) { openPaper(); return; }   // Limit animations: just the pages
   if (sel >= News::count()) sel = (uint8_t)(News::count() - 1);
   shown = sel / 2;
   hl = sel & 1;
@@ -592,8 +588,8 @@ void enterList() {
 // ------------------------------------------------------------------ story
 // Lays the story out from `scroll` and returns the height of all of it.
 int16_t drawStoryBody() {
-  gfx::clipRows(TOP, KEYS_SLIM);
-  gfx::fillRect(0, TOP, SCREEN_W, VIEW_H, gfx::WHITE);
+  gfx::clipRows(TOP, ui::contentBottom());
+  gfx::fillRect(0, TOP, SCREEN_W, viewH(), gfx::WHITE);
   int16_t y = TOP - scroll;
   News::Photo ph = News::photoState(story);
   if (News::hasPicture(story) && ph != News::PHOTO_FAILED) {
@@ -634,8 +630,8 @@ int16_t drawStoryBody() {
   }
   int16_t h = (int16_t)(y + scroll - TOP + 8);
   gfx::noClip();
-  gfx::fillRect(SCREEN_W - SAFE_X - ui::SCROLL_W - 3, TOP, SAFE_X + ui::SCROLL_W + 3, VIEW_H, gfx::WHITE);
-  ui::scrollMark(SCREEN_W - SAFE_X - ui::SCROLL_W, TOP, VIEW_H, (float)scroll, (float)VIEW_H, (float)h);
+  gfx::fillRect(SCREEN_W - SAFE_X - ui::SCROLL_W - 3, TOP, SAFE_X + ui::SCROLL_W + 3, viewH(), gfx::WHITE);
+  ui::scrollMark(SCREEN_W - SAFE_X - ui::SCROLL_W, TOP, viewH(), (float)scroll, (float)viewH(), (float)h);
   return h;
 }
 
@@ -647,8 +643,8 @@ void drawStory() {
   seenPhoto = News::photoState(story);
   seenText = News::textState(story);
   docH = drawStoryBody();
-  if (scroll && scroll + VIEW_H > docH) {
-    scroll = docH > VIEW_H ? docH - VIEW_H : 0;
+  if (scroll && scroll + viewH() > docH) {
+    scroll = docH > viewH() ? docH - viewH() : 0;
     docH = drawStoryBody();
   }
 }
@@ -656,7 +652,8 @@ void drawStory() {
 void openStory(uint8_t i) {
   stopMotion();
   screen = STORY;
-  story = i; scroll = 0;
+  articleWheel.reset();
+  story = i; scroll = storyOffsets[i];
   storyGen = News::generation();
   strlcpy(storyLink, News::link(i), sizeof(storyLink));
   News::wantPhoto(i);
@@ -670,6 +667,13 @@ void openStory(uint8_t i) {
 
 // ------------------------------------------------------------------ app
 void enter() {
+  newsWheel.reset(); articleWheel.reset();
+  if (savedGeneration != News::generation()) {
+    restoreSpread = false;
+    sel = 0;
+    memset(storyOffsets,0,sizeof(storyOffsets));
+    savedGeneration = News::generation();
+  }
   busy = false; asked = false;
   // Whether a refresh is under way is settled first, so the first frame
   // already says "Getting the news" rather than "No news yet".
@@ -688,7 +692,10 @@ void enter() {
 }
 
 void leave() {
+  loadingPaper = false;
   stopMotion();
+  restoreSpread = shown >= 0;
+  savedGeneration = News::generation();
   News::stop();
   busy = false;
   if (owned) Net::radioOff();               // ours, and nothing else was using it
@@ -699,15 +706,15 @@ bool event(const Event& e) {
   if (screen == STORY) {
     switch (e.type) {
       case EV_ENC: {
-        int16_t maxScroll = docH > VIEW_H ? (int16_t)(docH - VIEW_H) : 0;
-        // A whole story is a few thousand pixels: a fast turn moves by
-        // five lines a detent, so the end is a few flicks away.
-        int16_t v = e.v, step = (int16_t)(SCROLL_STEP * (v > 2 || v < -2 ? 5 : 1));
+        int16_t maxScroll = docH > viewH() ? (int16_t)(docH - viewH()) : 0;
+        // Share the same acceleration curve as long lists.
+        int16_t v = articleWheel.turn(e.v, millis(), true), step = SCROLL_STEP;
         int16_t next = (int16_t)(scroll + v * step);
         if (next < 0) next = 0;
         if (next > maxScroll) next = maxScroll;
-        if (next == scroll) return true;
+        if (next == scroll) { Buzzer::sfx(SFX_DENY); return true; }
         scroll = next;
+        storyOffsets[story] = scroll;
         Buzzer::sfx(SFX_TICK);
         drawStory();
         return true;
@@ -732,13 +739,32 @@ bool event(const Event& e) {
     case EV_ENC: {
       uint8_t n = News::count();
       if (!n || shown < 0) return true;
-      const int16_t to = (int16_t)(((sel + e.v) % n + n) % n);
+      int16_t delta = newsWheel.turn(e.v, millis(), n > 8);
+      const int16_t to = (int16_t)(((sel + delta) % n + n) % n);
       if (to == sel) { Buzzer::sfx(SFX_DENY); return true; }   // one story: nowhere to go
       sel = (uint8_t)to;
       wheelDir = e.v > 0 ? 1 : -1;
       News::focus((uint8_t)(sel & ~1u));
       Buzzer::sfx(SFX_TICK);
-      motion(millis());
+      if (turning && !opening && (sel/2 == shown || sel/2 == destination)) {
+        bool back = sel/2 == shown;
+        if (back != rewinding) {
+          uint32_t now=millis(), elapsed=now-turnAt;
+          if (elapsed < turnMs) {
+            turnAt = now-(turnMs-elapsed);
+            rewinding = back;
+          }
+        }
+      }
+      if (turning && !rewinding && sel/2 != destination && turnMs > TURN_FAST_MS) {
+        // Shorten the remaining motion without jumping to a different angle.
+        uint32_t now = millis(), elapsed = now-turnAt;
+        if (elapsed < turnMs) {
+          turnAt = now - elapsed*TURN_FAST_MS/turnMs;
+          turnMs = TURN_FAST_MS;
+        }
+      }
+      if (!turning) motion(millis());
       return true;
     }
     case EV_SELECT:
@@ -782,6 +808,11 @@ void tick(uint32_t now) {
       if (screen == LIST) { drawList(); listKeys(); }
     }
   }
+  if (savedGeneration != News::generation()) {
+    memset(storyOffsets,0,sizeof(storyOffsets));
+    savedGeneration = News::generation();
+    restoreSpread = false;
+  }
   if (News::revision() != shownRev) {
     shownRev = News::revision();
     if (screen == STORY) {
@@ -795,6 +826,10 @@ void tick(uint32_t now) {
     else if (turning) stale = true;           // redrawn when it lands
     else if (shown < 0) drawList();
     else if (spreadChanged()) { drawSpread(shown, 0); present(); }
+  }
+  if (screen == LIST && shown < 0 && busy && !News::have()) {
+    if (emptyOnline != (Net::state()==Net::ONLINE)) drawEmpty();
+    else if (loadingPaper && (int32_t)(now-loadingFrame) >= (int32_t)LOADING_FRAME) loadingDraw(now);
   }
   if (screen == LIST) motion(now);
 }
