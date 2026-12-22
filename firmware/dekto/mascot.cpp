@@ -286,7 +286,6 @@ Frame    frame;
 uint8_t  heard = 0;
 bool     xray = false;                      // setExploded(): About's exploded view
 uint8_t  xrayBatt = 100;
-bool     xrayCharging = false;
 uint32_t xrayNow = 0;                       // the clock the LED and the cells run on
 // How far apart the layers are: 0 assembled, 1 exploded. A soft, slightly
 // under-damped spring, so it settles open with a little give and closes with
@@ -682,22 +681,20 @@ void partBattery() {
   solid(1, -7.5f, -4.5f, [] { box(-9, 20, 22, 64, 3, gfx::BLACK); });
   box(-9, 20, 22, 64, 3, gfx::BLACK);
   box(-7.5f, 21.5f, 20.5f, 62.5f, 2, gfx::WHITE);
-  // Filled to the charge in three bars from the bottom; charging, they fill
-  // in turn like the icon does.
-  uint8_t bars = xrayCharging ? (uint8_t)(xrayNow / 500 % 4) : (uint8_t)((xrayBatt + 20) / 34);
+  // Filled to the charge in three bars from the bottom.
+  uint8_t bars = (uint8_t)((xrayBatt + 20) / 34);
   for (uint8_t b = 0; b < 3 && b < bars; b++)
     box(-4.5f, 25 + b * 12.5f, 17.5f, 34 + b * 12.5f, 1, gfx::BLACK);
   box(-6, 64, -3, 67.5f, 0, gfx::BLACK);              // its tabs
   box(0, 64, 3, 67.5f, 0, gfx::BLACK);
 }
-void partCharger() {                                  // USB-C on top, LED lit charging
+void partCharger() {                                  // USB-C on top, its LED unlit
   solid(1, -7, -5.5f, [] { box(-29, 44, -12, 66, 1.5f, gfx::BLACK); box(-24, 64.5f, -17, 69.5f, 1, gfx::BLACK); });
   board(-29, 44, -12, 66);
   box(-24, 64.5f, -17, 69.5f, 1, gfx::BLACK);
   box(-25, 50, -17, 58, 0.8f, gfx::BLACK);
-  bool chg = xrayCharging && (xrayNow / 450) % 2 == 0;
   box(-16, 47, -13.5f, 49.5f, 0, gfx::BLACK);
-  if (!chg) box(-15.2f, 47.8f, -14.3f, 48.7f, 0, gfx::WHITE);
+  box(-15.2f, 47.8f, -14.3f, 48.7f, 0, gfx::WHITE);
 }
 void partXiao() {                                     // USB-C out the side, LED a heartbeat
   solid(1, -7, -5.5f, [] { box(-36, 26, -14, 39, 1.5f, gfx::BLACK); box(-39, 30, -34, 35, 1, gfx::BLACK); });
@@ -979,9 +976,9 @@ void foreground(void (*fn)()) { fg = fn; }
 // Unlike its own hops, this one is an order: it goes even from mid-air.
 void jump(float v) { vLift = v; vSquash -= v * 0.006f; }
 
-void setExploded(bool on, uint8_t batteryPct, bool charging) {
+void setExploded(bool on, uint8_t batteryPct) {
   if (on && !xray) { openTo = false; flipArmed = false; }   // direct() times the first opening
-  xray = on; xrayBatt = batteryPct; xrayCharging = charging;
+  xray = on; xrayBatt = batteryPct;
   if (!on) { openTo = false; openK = 0; vOpen = 0; }
 }
 

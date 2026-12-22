@@ -14,6 +14,7 @@
 #include "power.h"
 #include "mascot.h"
 #include "net.h"
+#include "crash.h"
 #include "esp_heap_caps.h"
 #include <math.h>
 
@@ -38,7 +39,7 @@ constexpr int16_t STAGE_X = 4, STAGE_Y = 2, STAGE_W = 180, STAGE_H = 178 - MASCO
 constexpr int16_t TEXT_X = 188;
 constexpr int16_t LINE_P = 19, PART_GAP = 6;       // the credit, a gap, then the parts
 constexpr int16_t TEXT_TOP = 22;                    // page y of the name: block centred on 125
-enum : uint8_t { R_BATTERY, R_CHARGER, R_UPTIME, R_CPU, R_MEMORY, R_IP, NROWS };
+enum : uint8_t { R_BATTERY, R_USE, R_UPTIME, R_CPU, R_MEMORY, R_IP, R_START, R_CRASH, NROWS };
 inline int16_t pageH() { return HERO_H + NROWS * ui::ROW_H; }
 inline int16_t maxOff() { return pageH() - viewH(); }
 constexpr int16_t STEP = 40;                       // px per detent
@@ -61,7 +62,10 @@ int16_t at(int16_t pageY, int16_t scroll) { return VIEW_Y0 + pageY - scroll; }
 void value(uint8_t i, char* v, size_t n) {
   switch (i) {
     case R_BATTERY: snprintf(v, n, "%.2f V  %u%%", Power::volts(), Power::percent()); break;
-    case R_CHARGER: snprintf(v, n, "%s", Power::charging() ? "Charging" : "Not charging"); break;
+    // Awake, measured since the last charge (battlog.h).
+    case R_USE:     Power::useText(v, n); break;
+    case R_START:   snprintf(v, n, "%s", Crash::startWord()); break;
+    case R_CRASH:   Crash::lastText(v, n); break;
     case R_UPTIME: {
       uint32_t s = millis() / 1000;
       snprintf(v, n, "%luh %02lum %02lus", (unsigned long)(s / 3600),
@@ -78,7 +82,8 @@ void value(uint8_t i, char* v, size_t n) {
   }
 }
 
-const char* const LABEL[NROWS] = { "Battery", "Charger", "Uptime", "Processor", "Memory", "IP address" };
+const char* const LABEL[NROWS] = { "Battery", "Battery use", "Uptime", "Processor", "Memory", "IP address",
+                                    "Started by", "Last crash" };
 
 void drawRow(uint8_t i, int16_t scroll) {
   value(i, shown[i], sizeof(shown[i]));
@@ -122,7 +127,7 @@ void enter() {
   from = 0; owed = false;
   memset(shown, 0, sizeof(shown));
   uint32_t now = millis();
-  Mascot::setExploded(true, Power::percent(), Power::charging());
+  Mascot::setExploded(true, Power::percent());
   Mascot::setMood(Mascot::IDLE, now);
   paint(now);
   ui::keys("Sleep", "Back", "Desktop");
@@ -163,7 +168,7 @@ void tick(uint32_t now) {
   Display::animate(false);
   if (owed) { from = 0; owed = false; paint(now); return; }
   // At rest: the mascot runs its own frames, inside the window.
-  Mascot::setExploded(true, Power::percent(), Power::charging());
+  Mascot::setExploded(true, Power::percent());
   gfx::clipRows(VIEW_Y0, viewY1());
   Mascot::tick(now);
   // The figures, twice a second, and only the rows whose text moved.
@@ -181,4 +186,5 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_system = { "About device", iconSystem, enter, leave, event, tick, 15 };
+const App app_system = { "About device", iconSystem, enter, leave, event, tick, 15,
+    nullptr, nullptr, APP_SLIDES };

@@ -150,4 +150,5 @@ bool event(const Event& e) {
 
 void interfaceFocus(uint8_t row) { focusRow = row; }
 
-const App app_uiset = { "Interface", iconSettings, enter, leave, event, tick, 15 };
+const App app_uiset = { "Interface", iconSettings, enter, leave, event, tick, 15,
+    nullptr, nullptr, APP_SLIDES | APP_REVEALS };

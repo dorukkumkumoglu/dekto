@@ -11,6 +11,12 @@
 // which is why an icon never needs to know it is selected.
 typedef void (*IconFn)(int16_t x, int16_t y, int16_t s);
 
+// How the OS brings a screen on.
+enum AppFlags : uint8_t {
+  APP_SLIDES  = 1,   // one of its parent's own screens: slides in over it and back off (Settings')
+  APP_REVEALS = 2,   // a list: its rows come in one after another as it opens
+};
+
 struct App {
   const char* name;
   IconFn      icon;
@@ -22,6 +28,7 @@ struct App {
   // Optional pair for a temporary alert. Normal exit still calls leave.
   void      (*suspend)() = nullptr;
   void      (*resume)() = nullptr;
+  uint8_t     flags = 0;                 // AppFlags
 };
 
 namespace OS {

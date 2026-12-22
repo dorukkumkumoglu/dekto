@@ -38,7 +38,6 @@ constexpr int16_t CLOCK_W  = WIFI_X - 64 - PAD_X;       // room cleared for the 
 uint8_t phase    = 0;         // drives the pip's fill-and-drain while it works
 uint8_t  shownPip = 0xFF;     // what the pip last looked like
 uint8_t  shownPct = 0xFF;
-bool     shownChg = false;
 bool     shownBell = false;
 uint16_t shownMin = 0xFFFE;   // the clock repaints once a minute, not 4x a second
 
@@ -322,14 +321,12 @@ void tick(uint32_t now) {
 
   uint8_t  k = pipKey();
   uint8_t  p = Power::percent();
-  bool     c = Power::charging();
   uint16_t m = Clock::minuteOfDay();
   bool     b = Alarm::on();
-  if (k == shownPip && p == shownPct && c == shownChg && m == shownMin && b == shownBell) return;
+  if (k == shownPip && p == shownPct && m == shownMin && b == shownBell) return;
   shownBell = b;
   shownPip = k;
   shownPct = p;
-  shownChg = c;
   shownMin = m;
   drawChrome();
 }

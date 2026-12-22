@@ -6,12 +6,11 @@
 constexpr int8_t PIN_ENC_A    = 1;    // D0
 constexpr int8_t PIN_ENC_B    = 2;    // D1
 constexpr int8_t PIN_MIC_WS   = 3;    // D2  strapping pin, safe: mic WS is an input
-constexpr int8_t PIN_MIC_SCK  = 4;    // D3
+constexpr int8_t PIN_MIC_SCK  = 43;   // D6  U0TXD: the ROM boot text clocks the mic, harmless (SCK is its input)
 constexpr int8_t PIN_MIC_SD   = 5;    // D4
-constexpr int8_t PIN_VBAT     = 6;    // D5  ADC1_CH5, 1M/1M divider
-constexpr int8_t PIN_CHRG     = 43;   // D6  TP4056 CHRG through 100k. LOW = charging
+constexpr int8_t PIN_VBAT     = 6;    // D5  ADC1_CH5, 100k/100k divider
 constexpr int8_t PIN_BUZZ_P   = 44;   // D7
-constexpr int8_t PIN_BUZZ_N   = 42;   // MTMS back pad
+constexpr int8_t PIN_BUZZ_N   = 4;    // D3  moved off the MTMS back pad 2026-12-19
 constexpr int8_t PIN_SW1      = 7;    // D8  select
 constexpr int8_t PIN_SW2      = 8;    // D9  back
 constexpr int8_t PIN_SW3      = 9;    // D10 home     (EXT1 wake, held)
@@ -100,4 +99,4 @@ constexpr uint32_t VCOM_INTERVAL_MS   = 500;   // panel needs VCOM inversion at 
 constexpr uint32_t INPUT_POLL_MS      = 4;
 constexpr uint32_t LONG_PRESS_MS      = 600;
 constexpr uint32_t WAKE_HOLD_MS       = LONG_PRESS_MS;   // from boot, see Power::confirmWake
-constexpr float    VBAT_DIVIDER       = 2.0f;  // 1M/1M — measure yours for better than +/-50 mV
+constexpr float    VBAT_DIVIDER       = 2.0f;  // 100k/100k - measure yours for better than +/-50 mV

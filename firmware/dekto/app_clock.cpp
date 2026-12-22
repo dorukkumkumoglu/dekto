@@ -153,6 +153,7 @@ uint32_t slideAt = 0;
 ui::Wheel pageWheel;
 int8_t   slideDir = 1;
 bool     layerFrom = false, layerTo = false;   // the page left, or the one coming, has hands or a line
+bool     wholeSlide = false;           // the timer's sweep is one side: the pages slide whole
 // The slide's steps between parts: whole ones (0.6 was tried on 2026-12-16
 // and put back).
 constexpr float STEP = 1;
@@ -178,6 +179,12 @@ uint8_t  lapCount;
 constexpr uint8_t AL_SCALE = 12;      // the 120 px numerals, 84 px figures
 inline int16_t alTimeY() { return CONTENT_Y + 22 + ui::extraHeight() / 2; }
 inline int16_t alLineY() { return alTimeY() + 7 * AL_SCALE + 26; }
+// The timer's figures sit about the middle of the display (2026-12-18), 5 px
+// above it, with the sweep's pivot between the colon's dots; its line is
+// close under them.
+constexpr int16_t TM_MID = SCREEN_H / 2 - 5;
+inline int16_t tmTimeY() { return TM_MID - 7 * AL_SCALE / 2; }
+inline int16_t tmLineY() { return tmTimeY() + 7 * AL_SCALE + 12; }
 // Detents closer than wheelSpinMs() are a spin (90 ms until 2026-12-16, now
 // Settings > Interface > Wheel speed's Normal).
 constexpr int16_t AL_MARGIN = 10;     // the setting highlight, out from the figures' ink
@@ -1114,12 +1121,92 @@ bool alarmEvent(const Event& e, uint32_t now) {
 
 
 // ------------------------------------------------------------------ timer
+// The sweep (2026-12-18): while the timer runs or is paused, an edge pivoted
+// in the middle of the display, between the colon's dots, turns once over the
+// run, clockwise from twelve, out to the screen's edges, and everything it
+// has passed is inverted, the top bar's words and the key labels too. The top
+// bar loses its rule and shadow meanwhile. The screen is black, the figures
+// white, as it rings. Paused, the passed part is a dark grey. No line is
+// drawn on the edge (2026-12-19): the black's edge is the hand.
+constexpr int32_t SWEEP_STEPS = 2048;   // a turn: under a pixel apart at the corners
+int32_t shownSweep = -1;                // the step on screen, -1 for none
+char    sweepFig[8];                    // the figures under it
+bool    sweepGrey = false;              // paused: the passed part grey, not black
+
+bool sweepOn() { return !editing && Timer::state() != Timer::IDLE && Timer::runMs() > 0; }
+
+int32_t sweepStep() {
+  uint32_t run = Timer::runMs(), left = Timer::leftMs();
+  if (!run) return 0;
+  if (left > run) left = run;
+  return (int32_t)((uint64_t)(run - left) * SWEEP_STEPS / run);
+}
+
+// The first pixel whose centre is at or past x, clamped to the screen.
+int16_t pixelAt(float x) { return x <= 0 ? 0 : x >= SCREEN_W ? SCREEN_W : (int16_t)ceilf(x - .5f); }
+
+// The passed part of a row: inverted, and paused, one pixel in four of it
+// then whitened, so black turns a dark grey (75%) and the words in it stay
+// white, plain.
+void passSpan(int16_t y, float a, float b) {
+  int16_t x0 = pixelAt(a), x1 = pixelAt(b);
+  if (x1 <= x0) return;
+  gfx::invertRect(x0, y, x1 - x0, 1);
+  if (!sweepGrey) return;
+  const uint8_t pat = (y & 1) ? 0x44 : 0x11;
+  for (int16_t x = x0; x < x1;) {
+    int16_t i = x >> 3, end = (int16_t)((i + 1) * 8 < x1 ? (i + 1) * 8 : x1);
+    uint8_t m = (uint8_t)((0xFF << (x & 7)) & (0xFF >> (7 - ((end - 1) & 7))));
+    Display::fb[y][i] |= pat & m;
+    x = end;
+  }
+}
+
+// Row by row: a pixel is passed when its angle, clockwise from twelve, is
+// under the hand's. On each side of the pivot that angle runs one way along
+// a row, so the passed part of each half row is one span, anchored at one end
+// (above the pivot: the middle on the right, the left edge on the left; below
+// it: the right edge on the right, the middle on the left) and ending where
+// the hand crosses the row. The quarters are decided on the step, not the
+// float angle, so a hand on a quarter never divides by a cosine that rounded
+// the wrong side of zero.
+struct Halves { float r0, r1, l0, l1; };   // the right and left half rows' spans
+
+Halves passedRow(int32_t step, float dy, float cx) {
+  const float W = SCREEN_W;
+  Halves h = dy < 0 ? Halves{cx, cx, 0, 0} : Halves{W, W, cx, cx};   // none passed
+  if (step <= 0) return h;
+  const int32_t Q = SWEEP_STEPS / 4;
+  const float th = 6.2831853f * step / SWEEP_STEPS;
+  const float cross = cx - dy * sinf(th) / cosf(th);   // only where the hand crosses
+  if (dy < 0) {
+    h.r1 = step >= Q ? W : cross;
+    if (step > 3 * Q) h.l1 = cross;
+  } else {
+    if (step >= 2 * Q) h.r0 = cx; else if (step > Q) h.r0 = cross;
+    if (step >= 3 * Q) h.l0 = 0;  else if (step > 2 * Q) h.l0 = cross;
+  }
+  return h;
+}
+
+void sweepPassed(int32_t step, float cx, float cy) {
+  for (int16_t y = 0; y < SCREEN_H; y++) {
+    Halves h = passedRow(step, y + .5f - cy, cx);
+    passSpan(y, h.r0, h.r1);
+    passSpan(y, h.l0, h.l1);
+  }
+}
+
+void paintSweep(int32_t step) {
+  sweepPassed(step, SCREEN_W / 2.0f, TM_MID);
+}
+
 // Laid out as the alarm page: the figures big and centred, a line under them.
 void paintTimerTime(bool whole) {
   char t[12];
   if (editing) snprintf(t, sizeof(t), "%02u:%02u", (unsigned)tmMin, (unsigned)tmSec);
   else Timer::figures(Timer::leftMs(), t, sizeof(t));
-  int16_t x = alX(), y = alTimeY(), h = 7 * AL_SCALE;
+  int16_t x = alX(), y = tmTimeY(), h = 7 * AL_SCALE;
   if (whole) {
     gfx::fillRect(0, y - 8, SCREEN_W, h + 16, gfx::WHITE);
     memset(shownTimer, 0, sizeof(shownTimer));
@@ -1147,7 +1234,7 @@ void timerLine(char* out, size_t cap) {
       if (Clock::localValid()) {
         char hm[8];
         uint32_t end = Clock::epoch() + (Timer::leftMs() + 999) / 1000;
-        Remind::timeStr(end, Clock::utcOffset(), hm, sizeof(hm));
+        Remind::timeStr(end, Clock::utcOffset(end), hm, sizeof(hm));
         snprintf(out, cap, "Rings at %s", hm);
       } else {
         snprintf(out, cap, "Running");
@@ -1162,8 +1249,8 @@ void paintTimerLine() {
   char l[40];
   timerLine(l, sizeof(l));
   strlcpy(shownStatus, l, sizeof(shownStatus));
-  gfx::fillRect(0, alLineY() - 2, SCREEN_W, 24, gfx::WHITE);
-  gfx::textBCenter(SCREEN_W / 2, alLineY(), l, 2, gfx::BLACK);
+  gfx::fillRect(0, tmLineY() - 2, SCREEN_W, 24, gfx::WHITE);
+  gfx::textBCenter(SCREEN_W / 2, tmLineY(), l, 2, gfx::BLACK);
 }
 
 void timerKeys() {
@@ -1175,15 +1262,47 @@ void timerKeys() {
   }
 }
 
-void drawTimer() {
+// The whole screen under the sweep, drawn afresh: what it passes is
+// inverted, so nothing on it can be diffed.
+void paintSweepPage(int32_t step) {
+  const bool paused = Timer::state() == Timer::PAUSED;
   gfx::clear(gfx::WHITE);
+  ui::bareChrome(true);                  // the bar's words, without its rule
+  ui::topBar("Timer", paused ? "Paused" : "Running");
+  ui::bareChrome(false);
+  paintBarTime();
+  paintTimerTime(true);
+  paintTimerLine();
+  timerKeys();
+  sweepGrey = paused;
+  paintSweep(step);
+  shownSweep = step;
+  Timer::figures(Timer::leftMs(), sweepFig, sizeof(sweepFig));
+}
+
+void drawTimer() {
   Timer::State st = Timer::state();
+  shownTmState = st;
+  if (sweepOn()) { paintSweepPage(sweepStep()); return; }
+  gfx::clear(gfx::WHITE);
   ui::topBar("Timer", editing ? nullptr : st == Timer::RUNNING ? "Running" : st == Timer::PAUSED ? "Paused" : nullptr);
   paintBarTime();
   paintTimerTime(true);
   paintTimerLine();
   timerKeys();
-  shownTmState = st;
+  shownSweep = -1;
+}
+
+// Redrawn whenever the hand, the figures, the line under them or the time
+// in the bar move.
+void timerSweepTick() {
+  int32_t step = sweepStep();
+  char t[8], l[40];
+  Timer::figures(Timer::leftMs(), t, sizeof(t));
+  timerLine(l, sizeof(l));
+  if (step == shownSweep && !strcmp(t, sweepFig) && !strcmp(l, shownStatus) &&
+      Clock::minuteOfDay() == shownBarMin) return;
+  paintSweepPage(step);
 }
 
 bool timerEvent(const Event& e, uint32_t now) {
@@ -1245,10 +1364,17 @@ bool timerEvent(const Event& e, uint32_t now) {
 }
 
 void timerTick() {
-  if (Clock::minuteOfDay() != shownBarMin) paintBarTime();
-  if (editing) return;
+  if (editing) { if (Clock::minuteOfDay() != shownBarMin) paintBarTime(); return; }
   // Run out (and rung) or reset from elsewhere: the whole page.
   if (Timer::state() != shownTmState) { drawTimer(); return; }
+  if (sweepOn()) {
+    // Counting down on screen keeps the device awake, as a running
+    // stopwatch does, so the sweep is seen to the end.
+    if (Timer::state() == Timer::RUNNING) Input::markActivity();
+    timerSweepTick();
+    return;
+  }
+  if (Clock::minuteOfDay() != shownBarMin) paintBarTime();
   if (Timer::state() != Timer::RUNNING) return;
   paintTimerTime(false);
   char l[40];
@@ -1308,33 +1434,43 @@ void leave() {
 void slideFrame(uint32_t now) {
   const uint32_t ms = pageWheel.time(now - slideAt);
   if (ms >= ui::SLIDE_MS) { sliding = false; Display::animate(false); draw(); return; }
-  ui::SectionSlide slide(bufA,bufB,slideDir,ms);
-  const int end=ui::contentBottom();
-  if (page == P_CLOCK) {
-    if (clockDigital) {
-      Card c[3]; cards(c);
-      int split = c[2].y - ROW_GAP/2;
-      slide.part((slideDir>0 ? 0 : 2)*STEP,0,split,0,SCREEN_W/2);
-      slide.part((slideDir>0 ? 2 : 0)*STEP,0,split,SCREEN_W/2,SCREEN_W);
-      slide.part(4*STEP,split,end);
-    } else if (bandsFace) slide.part(0,0,end);
-    else {
-      // The numerals come in a row at a time, top first.
-      const int third = faceH() / 3;
-      slide.part(0,0,third);
-      slide.part(STEP,third,2*third);
-      slide.part(2*STEP,2*third,end);
-    }
+  auto offset = [&](float order) { return ui::sectionOffset(ms, slideDir, order); };
+  int16_t x;
+  if (wholeSlide) {
+    // The sweep covers the whole screen, the top bar's words and the key
+    // labels with it: held bars or a staggered entry would pull its top and
+    // foot off the rest (2026-12-18). Both pages go side by side, whole.
+    x = ui::slideX(ms, slideDir);
+    ui::slideRows(bufA, bufB, slideDir, x, false);
   } else {
-    slide.hold(0,CONTENT_Y);            // the top bar stays put, as the key bar does
-    int split = page==P_WATCH ? lapY() : alLineY()-2;
-    slide.part(2*STEP,CONTENT_Y,split);
-    if (page==P_WATCH) {
-      for (int i=0; i<LAP_ROWS; ++i)
-        slide.part((3+i)*STEP,split+i*LAP_H,i+1==LAP_ROWS ? end : split+(i+1)*LAP_H);
-    } else slide.part(4*STEP,split,end);
+    ui::SectionSlide slide(bufA,bufB,slideDir,ms);
+    const int end=ui::contentBottom();
+    if (page == P_CLOCK) {
+      if (clockDigital) {
+        Card c[3]; cards(c);
+        int split = c[2].y - ROW_GAP/2;
+        slide.part((slideDir>0 ? 0 : 2)*STEP,0,split,0,SCREEN_W/2);
+        slide.part((slideDir>0 ? 2 : 0)*STEP,0,split,SCREEN_W/2,SCREEN_W);
+        slide.part(4*STEP,split,end);
+      } else if (bandsFace) slide.part(0,0,end);
+      else {
+        // The numerals come in a row at a time, top first.
+        const int third = faceH() / 3;
+        slide.part(0,0,third);
+        slide.part(STEP,third,2*third);
+        slide.part(2*STEP,2*third,end);
+      }
+    } else {
+      slide.hold(0,CONTENT_Y);            // the top bar stays put, as the key bar does
+      int split = page==P_WATCH ? lapY() : page==P_TIMER ? tmLineY()-2 : alLineY()-2;
+      slide.part(2*STEP,CONTENT_Y,split);
+      if (page==P_WATCH) {
+        for (int i=0; i<LAP_ROWS; ++i)
+          slide.part((3+i)*STEP,split+i*LAP_H,i+1==LAP_ROWS ? end : split+(i+1)*LAP_H);
+      } else slide.part(4*STEP,split,end);
+    }
+    x = slide.offset(0);
   }
-  const int16_t x = slide.offset(0);
   // Coming onto the bands, the overshoot would show the white past their cut
   // ends: once the old page is gone, draw the face itself shifted, the bands
   // running on off the panel. Its masks go in bufA (the old page, done with).
@@ -1349,7 +1485,7 @@ void slideFrame(uint32_t now) {
   // The hands or the line, on their own, a beat behind the face they belong
   // to: coming in, and going out (the old page's, a screen's width back).
   if (layerTo || layerFrom) {
-    int16_t lx = slide.offset(LAYER_ORDER);
+    int16_t lx = offset(LAYER_ORDER);
     // The bands' line trails its rings by a third of the hands' lag: a thin
     // line the height of the face, whipping past on its own, was jarring
     // (2026-12-16).
@@ -1399,6 +1535,8 @@ bool event(const Event& e) {
       // them on their own (see slideFrame).
       layerFrom = page == P_CLOCK && !clockDigital;
       layerTo = n == P_CLOCK && !clockDigital;
+      wholeSlide = (page == P_TIMER || n == P_TIMER) && !editing &&
+                   Timer::state() != Timer::IDLE && Timer::runMs() > 0;
       if (layerFrom) {
         noLayer = true;
         if (bandsFace) paintBands(Clock::secondOfDay()); else paintFace(Clock::secondOfDay(), false);

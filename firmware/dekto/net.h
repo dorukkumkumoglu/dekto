@@ -97,7 +97,7 @@ uint8_t     bars();           // 0..4, for ui::signal
 // fixed struct written from a settings screen, and a passphrase is neither.
 // Note this is plain NVS — readable with esptool by anyone holding the board.
 bool        savedPass(const char* ssid, char* out, uint8_t cap);
-void        remember(const char* ssid, const char* pass);
+bool        remember(const char* ssid, const char* pass);   // false: flash refused it
 void        forget(const char* ssid);
 bool        isSaved(const char* ssid);
 uint8_t     savedCount();

@@ -30,7 +30,14 @@ uint32_t lastRing(uint32_t now) {
   int64_t day = local - ((local % 86400) + 86400) % 86400;
   int64_t at = day + (int64_t)alarmMinute * 60;
   if (at > local) at -= 86400;
-  return (uint32_t)(at - Clock::utcOffset());
+  return Clock::toUtc(at);
+}
+// And the next, which can be 23 or 25 hours after it when the clocks change.
+uint32_t nextRing(uint32_t now) {
+  int64_t local = (int64_t)now + Clock::utcOffset();
+  int64_t at = local - ((local % 86400) + 86400) % 86400 + (int64_t)alarmMinute * 60;
+  if (at <= local) at += 86400;
+  return Clock::toUtc(at);
 }
 
 void dealtNow() { rtcDealt = Clock::epoch(); }
@@ -78,7 +85,7 @@ bool due() {
 
 void started() {
   if (rtcSnooze) {
-    int64_t local = (int64_t)rtcSnooze + Clock::utcOffset();
+    int64_t local = (int64_t)rtcSnooze + Clock::utcOffset(rtcSnooze);
     ringingFor = (uint16_t)((((local % 86400) + 86400) % 86400) / 60);
   } else {
     ringingFor = alarmMinute;
@@ -114,7 +121,7 @@ int32_t secondsLeft() {
   if (alarmOn && Clock::localValid()) {
     uint32_t at = lastRing(now), dealt = rtcDealt ? rtcDealt : now;
     // Owed and not yet rung (the loop is about to): now. Otherwise tomorrow's.
-    int64_t left = (at > dealt && now - at < LATE_S) ? 0 : (int64_t)at + 86400 - now;
+    int64_t left = (at > dealt && now - at < LATE_S) ? 0 : (int64_t)nextRing(now) - now;
     if (best < 0 || left < best) best = left;
   }
   return (int32_t)best;
@@ -128,7 +135,7 @@ void status(char* out, size_t cap) {
   if (!alarmOn && !rtcSnooze) { snprintf(out, cap, "Off"); return; }
   if (!Clock::localValid()) { snprintf(out, cap, "Clock not set"); return; }
   if (rtcSnooze) {
-    int64_t local = (int64_t)rtcSnooze + Clock::utcOffset();
+    int64_t local = (int64_t)rtcSnooze + Clock::utcOffset(rtcSnooze);
     char t[8];
     timeStr((uint16_t)((((local % 86400) + 86400) % 86400) / 60), t, sizeof(t));
     snprintf(out, cap, "Snoozed until %s", t);

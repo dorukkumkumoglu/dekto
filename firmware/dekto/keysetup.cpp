@@ -32,8 +32,13 @@ char       apName[16] = {};
 char       apPass[P::PASS_LEN + 1] = {};
 uint32_t   scanAt = 0, lastAt = 0, closeAt = 0;
 bool       kSaved = false, kRemoved = false;
-char       wSsid[Net::SSID_CAP] = {};
-char       wPass[Net::PASS_CAP] = {};
+// Networks added this session. They are saved already, and Net keeps the
+// newest first, so they are its first nWifi.
+uint8_t    nWifi = 0;
+char       wSsid[Net::SSID_CAP] = {};        // see wifi() in keysetup.h
+char       tries[Net::MAX_SAVED][Net::SSID_CAP] = {};   // the order to join in
+uint8_t    nTries = 0, tryAt = 0;
+Net::Fail  firstFail = Net::FAIL_NONE;
 P::Ap      aps[Net::MAX_SCAN];
 uint8_t    nAps = 0;
 // The core's WebServer takes one connection at a time, and once it has taken
@@ -86,7 +91,7 @@ SetupServer* web = nullptr;
 DNSServer* dns = nullptr;
 char*      buf = nullptr;
 
-bool changed() { return kSaved || kRemoved || wSsid[0]; }
+bool changed() { return kSaved || kRemoved || nWifi; }
 
 // How long since `t`, as of `now`. The request handlers stamp lastAt and
 // closeAt with millis(), which can be later than the `now` tick() was handed:
@@ -118,7 +123,7 @@ void keepScan() {
   }
 }
 
-P::View view(P::Tab tab, P::Note note) {
+P::View view(P::Tab tab, P::Note note, const char* pick) {
   P::View v;
   v.tab = tab;
   v.note = note;
@@ -126,9 +131,12 @@ P::View view(P::Tab tab, P::Note note) {
   v.changed = changed();
   v.aps = aps;
   v.nAps = nAps;
-  v.nSaved = Net::savedCount() < 4 ? Net::savedCount() : 4;
+  static_assert(P::SAVED_MAX == Net::MAX_SAVED, "the page lists every saved network");
+  v.nSaved = Net::savedCount();
   for (uint8_t i = 0; i < v.nSaved; i++) v.saved[i] = Net::savedSsid(i);
-  v.pendingWifi = wSsid;
+  v.lastWifi = wSsid;
+  v.nWifi = nWifi;
+  v.pick = pick;
   return v;
 }
 
@@ -150,8 +158,8 @@ void reply(int code, size_t len) {
   web->send_P(code, "text/html; charset=utf-8", buf, len);
 }
 
-void sendTab(int code, P::Tab tab, P::Note note) {
-  reply(code, P::page(buf, P::PAGE_CAP, view(tab, note)));
+void sendTab(int code, P::Tab tab, P::Note note, const char* pick = "") {
+  reply(code, P::page(buf, P::PAGE_CAP, view(tab, note, pick)));
 }
 
 // A form field into a fixed buffer; anything too long is refused, not cut.
@@ -167,7 +175,7 @@ void onRoot()    { sendTab(200, first == TAB_WIFI ? P::TAB_WIFI : P::TAB_KEY, P:
 void onKeyGet()  { sendTab(200, P::TAB_KEY, P::NOTE_NONE); }
 void onWifiGet() { sendTab(200, P::TAB_WIFI, P::NOTE_NONE); }
 
-void onDoneSoFar() { reply(200, P::donePage(buf, P::PAGE_CAP, wSsid)); }
+void onDoneSoFar() { reply(200, P::donePage(buf, P::PAGE_CAP, wSsid, nWifi)); }
 
 void onKeyPost() {
   if (ph == CLOSING) { onDoneSoFar(); return; }
@@ -206,10 +214,17 @@ void onWifiPost() {
   if (nameFits && !name[0]) nameFits = field("ssid", name, sizeof(name));
   bool passFits = field("pass", pass, sizeof(pass));
   if (!nameFits || !P::wifiNameOk(name)) { memset(pass, 0, sizeof(pass)); sendTab(400, P::TAB_WIFI, P::NOTE_WIFI_NAME); return; }
-  if (!passFits || !P::wifiPassOk(pass)) { memset(pass, 0, sizeof(pass)); sendTab(400, P::TAB_WIFI, P::NOTE_WIFI_PASS); return; }
-  strlcpy(wSsid, name, sizeof(wSsid));
-  strlcpy(wPass, pass, sizeof(wPass));
+  if (!passFits || !P::wifiPassOk(pass)) { memset(pass, 0, sizeof(pass)); sendTab(400, P::TAB_WIFI, P::NOTE_WIFI_PASS, name); return; }
+  // Saved here and now, so a network the scan saw locked is not saved (or an
+  // older good password written over) without one.
+  if (!pass[0] && P::locked(aps, nAps, name)) { sendTab(400, P::TAB_WIFI, P::NOTE_WIFI_LOCKED, name); return; }
+  bool again = false;                        // added already: this corrects it
+  for (uint8_t i = 0; i < nWifi; i++) again |= !strcmp(Net::savedSsid(i), name);
+  bool ok = Net::remember(name, pass);
   memset(pass, 0, sizeof(pass));
+  if (!ok) { sendTab(500, P::TAB_WIFI, P::NOTE_WIFI_FAILED, name); return; }
+  if (!again && nWifi < Net::MAX_SAVED) nWifi++;
+  strlcpy(wSsid, name, sizeof(wSsid));
   sendTab(200, P::TAB_WIFI, P::NOTE_WIFI_SAVED);
 }
 
@@ -267,16 +282,39 @@ void bringUp() {
   ph = WAITING;
 }
 
-// The hotspot comes down. With a network chosen, Dekto joins it (and Net
-// remembers it only if it joins); otherwise it rejoins as it would on waking.
+// The networks added this session in the order to try them: the ones the scan
+// saw, then the rest (hidden, or not here), the newest first in each. Copied
+// out, because a join moves its network to the front of Net's list.
+void planJoins() {
+  nTries = tryAt = 0;
+  firstFail = Net::FAIL_NONE;
+  for (uint8_t pass = 0; pass < 2; pass++)
+    for (uint8_t i = 0; i < nWifi; i++) {
+      const char* s = Net::savedSsid(i);
+      if (P::inScan(aps, nAps, s) == (pass == 0)) strlcpy(tries[nTries++], s, sizeof(tries[0]));
+    }
+}
+
+void joinNext() {
+  char pass[Net::PASS_CAP] = {};
+  strlcpy(wSsid, tries[tryAt], sizeof(wSsid));
+  Net::savedPass(wSsid, pass, sizeof(pass));
+  Net::connect(wSsid, pass);
+  memset(pass, 0, sizeof(pass));
+}
+
+// The hotspot comes down. With networks added, Dekto joins one of them;
+// otherwise it rejoins as it would on waking.
 void closeNow(Phase ifNothing) {
   serversDown();
-  if (wSsid[0]) {
+  if (nWifi) {
+    planJoins();
+    // Adding a network by hand turns WiFi on. While the hotspot still has the
+    // radio, so that this does not start an auto-join of its own.
+    Net::setEnabled(true);
     Net::hotspotStop(false);
-    Net::setEnabled(true);          // choosing a network by hand turns WiFi on
-    Net::cancelAutoJoin();          // ...and this join is the one that counts
-    Net::connect(wSsid, wPass);
-    memset(wPass, 0, sizeof(wPass));
+    Net::cancelAutoJoin();
+    joinNext();
     ph = JOINING;
   } else {
     Net::hotspotStop(true);
@@ -292,7 +330,8 @@ bool start() {
   if (active()) return true;
   kSaved = kRemoved = false;
   memset(wSsid, 0, sizeof(wSsid));
-  memset(wPass, 0, sizeof(wPass));
+  nWifi = nTries = tryAt = 0;
+  firstFail = Net::FAIL_NONE;
   nAps = 0;
   Net::cancelAutoJoin();
   scanAt = millis();
@@ -310,7 +349,7 @@ void stop() {
     if (Net::state() != Net::ONLINE) Net::radioOff();
     ph = OFF;
   } else if (hotspotUp()) {
-    closeNow(OFF);                    // anything chosen is still applied
+    closeNow(OFF);                    // a network added is still joined
   }
   if (ph != JOINING) ph = OFF;        // a join carries on in Net, unwatched
 }
@@ -332,7 +371,13 @@ void tick(uint32_t now) {
       if (since(millis(), closeAt) >= LINGER_MS) closeNow(DONE);
       break;
     case JOINING:
-      if (Net::state() != Net::CONNECTING) ph = DONE;
+      if (Net::state() == Net::CONNECTING) break;
+      if (Net::state() != Net::ONLINE) {
+        if (tryAt == 0) firstFail = Net::failure();
+        if (++tryAt < nTries) { joinNext(); break; }
+        strlcpy(wSsid, tries[0], sizeof(wSsid));   // report the likeliest one
+      }
+      ph = DONE;
       break;
     default:
       break;
@@ -354,6 +399,8 @@ const char* password() { return apPass; }
 const char* address()  { return ADDRESS; }
 bool keySaved()        { return kSaved; }
 bool keyRemoved()      { return kRemoved; }
+uint8_t wifiCount()    { return nWifi; }
 const char* wifi()     { return wSsid; }
+Net::Fail failure()    { return firstFail; }
 
 }  // namespace KeySetup

@@ -23,8 +23,15 @@ void tick(uint32_t now);
 bool valid();                 // UTC is synchronized
 bool localValid();            // UTC and a known home offset
 void setHome(float lat, float lon);
-void setUtcOffset(int32_t seconds);
-int32_t utcOffset();          // local minus UTC, seconds
+// The offset now, from a home forecast, and its time zone's name if it gave
+// one ("Europe/London"): from that, the changes to come are worked out (dst.h).
+void setUtcOffset(int32_t seconds, const char* zone = nullptr);
+// Local minus UTC, seconds, at a UTC epoch; 0 is now.
+int32_t utcOffset(uint32_t at = 0);
+// Local wall time, as seconds since 1970-01-01 00:00 local, to a UTC epoch. An
+// hour that happens twice is its first; one that is skipped is an hour later.
+uint32_t toUtc(int64_t local);
+const char* zoneName();       // the home city's, "" when not known
 
 // "14:32" into a caller's buffer of at least 6 bytes. Writes "--:--" when the
 // clock has never been set, which is honest and tells you to go online.

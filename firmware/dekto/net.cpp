@@ -127,11 +127,12 @@ void storeLoad() {
   if (n == sizeof(tmp) && tmp.magic == STORE_MAGIC && tmp.n <= MAX_SAVED) store = tmp;
 }
 
-void storeSave() {
+bool storeSave() {
   Preferences p;
-  p.begin("net", false);
-  p.putBytes("nets", &store, sizeof(store));
+  if (!p.begin("net", false)) return false;
+  bool ok = p.putBytes("nets", &store, sizeof(store)) == sizeof(store);
   p.end();
+  return ok;
 }
 
 // Separate from storeSave() on purpose: toggling a preference must not rewrite
@@ -515,7 +516,7 @@ bool isSaved(const char* s) { return findSaved(s) >= 0; }
 
 // Most recently used first, so the oldest network is the one that falls off
 // the end. Four slots is a home, a workplace, a phone and one spare.
-void remember(const char* s, const char* p) {
+bool remember(const char* s, const char* p) {
   int8_t i = findSaved(s);
   if (i < 0) {
     if (store.n < MAX_SAVED) store.n++;
@@ -524,7 +525,7 @@ void remember(const char* s, const char* p) {
   for (int8_t k = i; k > 0; k--) store.v[k] = store.v[k - 1];
   strlcpy(store.v[0].ssid, s, SSID_CAP);
   strlcpy(store.v[0].pass, p ? p : "", PASS_CAP);
-  storeSave();
+  return storeSave();
 }
 
 void forget(const char* s) {

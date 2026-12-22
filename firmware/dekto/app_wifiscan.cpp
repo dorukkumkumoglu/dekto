@@ -424,4 +424,4 @@ void tick(uint32_t now) {
 
 // Keep the connection attempt alive while a temporary alert is up.
 const App app_wifiscan = { "Networks", iconWiFi, enter, leave, event, tick, 15,
-                           [](){ list.stop(); }, drawView };
+                           [](){ list.stop(); }, drawView, APP_REVEALS };

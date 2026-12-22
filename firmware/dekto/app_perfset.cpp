@@ -137,4 +137,5 @@ bool event(const Event& e) {
 
 }  // namespace
 
-const App app_perfset = { "Performance", iconSettings, enter, leave, event, tick, 15 };
+const App app_perfset = { "Performance", iconSettings, enter, leave, event, tick, 15,
+    nullptr, nullptr, APP_SLIDES | APP_REVEALS };

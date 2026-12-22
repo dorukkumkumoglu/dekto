@@ -86,6 +86,8 @@ uint32_t leftMs() {
   return now >= rtcEnd ? 0 : (uint32_t)(rtcEnd - now);
 }
 
+uint32_t runMs() { return rtcState == IDLE ? 0 : rtcRunFor * 1000UL; }
+
 void figures(uint32_t ms, char* out, size_t cap) {
   uint32_t s = (ms + 999) / 1000;
   if (s > MAX_S) s = MAX_S;

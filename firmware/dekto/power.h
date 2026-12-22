@@ -1,4 +1,4 @@
-// power.h — battery gauge, charge sense, idle sleep.
+// power.h — battery gauge, idle sleep.
 #pragma once
 #include "config.h"
 
@@ -9,7 +9,11 @@ void tick(uint32_t now);
 
 float   volts();
 uint8_t percent();
-bool    charging();
+
+// At or under this the pip shows an exclamation mark (ui::battery).
+constexpr uint8_t LOW_PCT = 10;
+// "3.1% an hour" awake, as measured since the last charge (battlog.h).
+void useText(char* out, size_t cap);
 
 // The mic's analog front end shares the rail the ADC samples, and WiFi/SPI
 // bursts sag the cell 100-200 mV through its internal resistance. Anything

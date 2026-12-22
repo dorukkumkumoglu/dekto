@@ -46,6 +46,7 @@ Cache pending;
 std::atomic<bool> fetchDone{false};
 bool fetchActive=false, fetchOK=false, pendingOffsetValid=false;
 int32_t pendingOffset=0;
+char pendingZone[43]={};              // "Europe/London", "" when it was not there
 uint8_t fetchCity=0;
 float fetchLat=0, fetchLon=0;
 uint32_t listGen=0, fetchGen=0;      // a fetch that outlives a list change is dropped
@@ -283,6 +284,14 @@ static bool fetchBlocking(Cache& c, float lat, float lon) {
   // without a timezone database on the device.
   if (numAfter(s, "\"utc_offset_seconds\":", f) && f >= -43200 && f <= 50400 && f == truncf(f)) { pendingOffset=(int32_t)f; pendingOffsetValid=true; }
 
+  // The zone's name, for the changes to come. A slash may arrive escaped.
+  pendingZone[0]=0;
+  if (const char* z=after(s,"\"timezone\":\"")) {
+    size_t n=0;
+    for (; *z && *z!='"' && n+1<sizeof(pendingZone); ++z) if (*z!='\\') pendingZone[n++]=*z;
+    pendingZone[*z=='"'?n:0]=0;
+  }
+
   // "current_units" does not contain the literal "current":{ so this finds the
   // real section and every lookup below is scoped inside it.
   const char* cur = strstr(s, "\"current\":{");
@@ -348,7 +357,7 @@ bool pollFetch(bool& ok) {
   ok=fetchOK;
   // The offset can be usable even if a forecast field was missing.
   if (fetchGen == listGen && fetchCity == 0 && pendingOffsetValid) {
-    Clock::setUtcOffset(pendingOffset);
+    Clock::setUtcOffset(pendingOffset, pendingZone);
     forceHome = false;
   }
   if (fetchGen!=listGen) {

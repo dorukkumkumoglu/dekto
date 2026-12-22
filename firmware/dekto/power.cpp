@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "ring.h"
 #include "wallclock.h"
+#include "battlog.h"
 #include "esp_sleep.h"
 #include "driver/rtc_io.h"
 
@@ -13,15 +14,16 @@ namespace Power {
 
 static float    vbat = 4.0f;
 static uint8_t  soc = 100;
-static bool     chg = false;
+static float    socF = 100;                     // the same, unrounded, for the log
+constexpr float VBAT_NO_CELL = 2.5f;            // a protected LiPo is cut off well before this
+static RTC_DATA_ATTR BattLog::Log rtcLog = {};
 static uint8_t  holds = 0;
 static uint16_t idleSec = 120;
 
 static uint32_t tNextBatt = 0;
-static uint32_t tNextChrg = 0;
-static uint8_t  chrgLowRun = 0;      // consecutive low samples, 50 ms apart
 
 static void readBattery();
+static void logBattery(bool slept);
 static void deepSleep(int32_t wakeIn);
 
 // Clock::monoMs() the sleep timer was set to go off at; 0 for none. Read on
@@ -37,9 +39,7 @@ static int32_t armedLeft() {
 
 void begin() {
   analogSetPinAttenuation(PIN_VBAT, ADC_11db);   // ~0-3.1 V; 2.1 V max fits
-  pinMode(PIN_CHRG, INPUT);                      // no pull-up: TP4056 is open drain
   tNextBatt = 0;
-  tNextChrg = 0;
 
   // Read once, now, before anything can claim the gauge. Otherwise the first
   // ten seconds report the initialiser -- 4.0 V and 100% -- and with auto-join
@@ -47,6 +47,8 @@ void begin() {
   readBattery();
   vbat = 0.0f;                 // discard the IIR seed; take the next as truth
   readBattery();
+  esp_sleep_wakeup_cause_t why = esp_sleep_get_wakeup_cause();
+  logBattery(why == ESP_SLEEP_WAKEUP_EXT1 || why == ESP_SLEEP_WAKEUP_TIMER);
 }
 
 void suppress(bool v) {
@@ -69,12 +71,11 @@ void boost(bool v) {
 
 float   volts()    { return vbat; }
 uint8_t percent()  { return soc; }
-bool    charging() { return chg; }
 
 // A LiPo's discharge curve is flat through the middle. Interpolating 3.4-4.2 V
 // linearly reads 50% when the cell is nearly full and again when it is nearly
 // empty; this is the piecewise curve from README.md.
-static uint8_t socFromVolts(float v) {
+static float socFromVolts(float v) {
   struct P { float v; uint8_t p; };
   static const P k[] = {
     {4.20f,100},{4.00f,75},{3.87f,50},{3.75f,30},
@@ -84,7 +85,7 @@ static uint8_t socFromVolts(float v) {
   for (uint8_t i = 1; i < sizeof(k)/sizeof(k[0]); i++) {
     if (v >= k[i].v) {
       float t = (v - k[i].v) / (k[i-1].v - k[i].v);
-      return (uint8_t)(k[i].p + t * (k[i-1].p - k[i].p));
+      return (k[i].p + t * (k[i-1].p - k[i].p));
     }
   }
   return 0;
@@ -95,26 +96,25 @@ static void readBattery() {
   for (uint8_t i = 0; i < 16; i++) acc += analogReadMilliVolts(PIN_VBAT);
   float v = (acc / 16) * VBAT_DIVIDER / 1000.0f;
   vbat = (vbat > 0.1f) ? (vbat * 3.0f + v) * 0.25f : v;   // light IIR once seeded
-  if (!chg) soc = socFromVolts(vbat);     // meaningless while the charger holds BAT+
+  socF = socFromVolts(vbat);
+  soc = (uint8_t)socF;   // reads high while USB is charging: nothing senses it
+}
+
+static void logBattery(bool slept) {
+  if (vbat > VBAT_NO_CELL) BattLog::add(rtcLog, socF, Clock::monoMs(), slept);
+}
+
+void useText(char* out, size_t cap) {
+  float h = BattLog::perHour(rtcLog);
+  if (h < 0) snprintf(out, cap, "Measuring");
+  else       snprintf(out, cap, "%.1f%% an hour", h);
 }
 
 void tick(uint32_t now) {
-  // Charge sense: with no cell attached the TP4056 cycles and CHRG blinks at
-  // 1-2 Hz, so a single read reports "charging" on a device with no battery.
-  // Require ~1 s of solid low.
-  if ((int32_t)(now - tNextChrg) >= 0) {
-    tNextChrg = now + 50;
-    if (digitalRead(PIN_CHRG) == LOW) {
-      if (chrgLowRun < 20) chrgLowRun++;
-    } else {
-      chrgLowRun = 0;
-    }
-    chg = (chrgLowRun >= 20);
-  }
-
   if (!holds && (int32_t)(now - tNextBatt) >= 0) {
     tNextBatt = now + 10000;
     readBattery();
+    logBattery(false);
   }
 
   if (idleSec && (now - Input::lastActivity()) > (uint32_t)idleSec * 1000UL) {
@@ -140,6 +140,7 @@ void sleepNow() {
     delay(5);
   }
   Input::flushQueue();
+  logBattery(false);   // the last reading, up to now: what follows is sleep
 
   // EXTMD is pulled low on the breakout, so VCOM inversion is software's job
   // and a sleeping MCU cannot send it. Clear the panel: nothing held, nothing

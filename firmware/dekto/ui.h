@@ -262,6 +262,21 @@ bool bothBarred(const uint8_t* a, const uint8_t* b);
 // Where the new page is, `ms` in: px from home, on the `dir` side (+1: it
 // comes in from the right).
 int16_t slideX(uint32_t ms, int8_t dir);
+// A SectionSlide's offset for `order`, without the slide's frame: for a part
+// that moves on its own, a beat behind, over a whole-screen slide.
+int16_t sectionOffset(uint32_t ms, int8_t dir, float order);
+// The cascade's easing (os.cpp's lists as they open, the Metronome's parts):
+// how much of the way is left at `t`, 0..1. 1 to 0, eased out, dipping a
+// little below once.
+inline float cascade(float t) {
+  if (t >= 1) return 0;
+  constexpr float C1 = 0.6f, C3 = C1 + 1;
+  const float u = t - 1;
+  return -(C3 * u * u * u + C1 * u * u);
+}
+constexpr float CASCADE_TRAVEL = 0.4f;     // of the screen's width: from where a part starts
+// The ink of a rectangle of a kept screen, drawn `dx` px to the side.
+void shiftedInk(const uint8_t* src, int dx, int top, int bottom, int left, int right);
 // In-app pages leave together and enter one element at a time.
 struct SectionSlide {
   const uint8_t* page;

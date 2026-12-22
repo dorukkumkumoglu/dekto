@@ -110,9 +110,15 @@ void battery(int16_t x, int16_t y) {
   gfx::rect(x + 1, y + 1, w - 2, h - 2, gfx::BLACK);
   gfx::fillRect(x + w, y + 4, 3, 6, gfx::BLACK);
   uint8_t p = Power::percent();
+  if (p <= Power::LOW_PCT) {
+    // Low: an exclamation mark in an empty case. The sliver of charge it
+    // stands in for was a pixel or two, and read as a smudge.
+    gfx::fillRect(x + 13, y + 3, 4, 5, gfx::BLACK);
+    gfx::fillRect(x + 13, y + 9, 4, 2, gfx::BLACK);
+    return;
+  }
   int16_t fw = (int16_t)((w - 6) * p / 100);
   if (fw > 0) gfx::fillRect(x + 3, y + 3, fw, h - 6, gfx::BLACK);
-  if (Power::charging()) gfx::gray50(x + 3 + fw, y + 3, w - 6 - fw, h - 6);
 }
 
 void bell(int16_t x, int16_t y) {
@@ -826,7 +832,7 @@ int16_t slideX(uint32_t ms, int8_t dir) {
 
 // Composite the ink in a source rectangle, clipping partial bytes at
 // both ends. Positions stay pixel precise even for narrow forecast cells.
-static void shiftedInk(const uint8_t* src, int dx, int top, int bottom, int left, int right) {
+void shiftedInk(const uint8_t* src, int dx, int top, int bottom, int left, int right) {
   if (left+dx < 0) left = -dx;
   if (right+dx > SCREEN_W) right = SCREEN_W-dx;
   if (left >= right) return;
@@ -846,7 +852,9 @@ static void shiftedInk(const uint8_t* src, int dx, int top, int bottom, int left
   }
 }
 
-int16_t SectionSlide::offset(float order) const {
+int16_t SectionSlide::offset(float order) const { return sectionOffset(ms, dir, order); }
+
+int16_t sectionOffset(uint32_t ms, int8_t dir, float order) {
   // Eight beats fit inside 420 ms. Each successive item starts later,
   // travels a little slower and has its own short settle.
   int elapsed = (int)lroundf((float)ms - 18*order);

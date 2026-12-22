@@ -25,6 +25,7 @@
 #include "input.h"
 #include "os.h"
 #include "wallclock.h"
+#include "display.h"
 
 namespace {
 
@@ -57,6 +58,12 @@ constexpr int16_t TEXT_W = SCREEN_W - 2 * PAD_X;
 constexpr uint8_t LINE_CAP = 80;
 
 Kind     kind = K_ALARM;
+// The time outlined while a beep sounds and solid in the rests (2026-12-19),
+// so it flashes with the ring: the figures with their inside, OUTLINE px in
+// from every edge, taken out. The alarm's and the timer's; a reminder has
+// words, not a time.
+constexpr int16_t OUTLINE = 3;
+bool     outlined = false;
 bool     up = false;
 bool     goingBack = false;          // Ring::returning(), for the screen under it
 
@@ -75,6 +82,40 @@ void paintBarTime() {
   Clock::hhmm(t, sizeof(t));
   ui::topBarLeft(t);
   shownMin = Clock::minuteOfDay();
+}
+
+// The rows the figures are drawn in, with the room round figures overshoot.
+int16_t figuresY() { return kind == K_TIMER ? timerY() : timeY(); }
+int16_t bandTop() { return figuresY() - 8; }
+int16_t bandBottom() { return figuresY() + 7 * TIME_S + 8; }
+
+// Takes the inside out of the ink in rows top..bottom-1: a pixel stays ink
+// only where some pixel within OUTLINE of it, across or down, is not. The
+// erosion runs sideways into a scratch copy of the rows, then down.
+void hollow(int16_t top, int16_t bottom) {
+  constexpr int16_t BW = SCREEN_W / 8;
+  const int16_t rows = bottom - top;
+  uint8_t* in = (uint8_t*)calloc((size_t)rows, BW);   // 1: ink OUTLINE deep sideways
+  if (!in) return;
+  for (int16_t r = 0; r < rows; r++) {
+    const uint8_t* row = Display::fb[top + r];
+    int16_t run = 0;
+    for (int16_t x = 0; x < SCREEN_W; x++) {
+      run = (row[x >> 3] & (1 << (x & 7))) ? 0 : run + 1;   // ink is a clear bit
+      if (run > 2 * OUTLINE) {
+        int16_t c = x - OUTLINE;
+        in[r * BW + (c >> 3)] |= (uint8_t)(1 << (c & 7));
+      }
+    }
+  }
+  for (int16_t r = OUTLINE; r < rows - OUTLINE; r++)
+    for (int16_t i = 0; i < BW; i++) {
+      uint8_t deep = 0xFF;
+      for (int16_t k = -OUTLINE; k <= OUTLINE; k++) deep &= in[(r + k) * BW + i];
+      Display::fb[top + r][i] |= deep;                      // the inside, white
+    }
+  free(in);
+  Display::markRows(top, bottom - 1);
 }
 
 void bigFigures(const char* t, int16_t y) {
@@ -123,12 +164,22 @@ void paintRemind() {
   }
   char when[40], day[16], hm[8];
   uint32_t at = Remind::ringAt(), now = Clock::epoch();
-  Remind::timeStr(at, Clock::utcOffset(), hm, sizeof(hm));
-  Remind::dayStr(at, now, Clock::utcOffset(), day, sizeof(day));
+  Remind::timeStr(at, Clock::utcOffset(at), hm, sizeof(hm));
+  Remind::dayStr(at, now, Clock::utcOffset(at), day, sizeof(day));
   if (!Clock::localValid()) snprintf(when, sizeof(when), "Local time unavailable");
   else if (!strcmp(day, "Today")) snprintf(when, sizeof(when), "Set for %s", hm);
   else snprintf(when, sizeof(when), "Set for %s %s", day, hm);
   gfx::textCenter(SCREEN_W / 2, y + (lines ? lines - 1 : 0) * pitch + ink + under, when, 2, gfx::BLACK);
+}
+
+// The figures again, solid or outlined.
+void paintFigures() {
+  gfx::fillRect(0, bandTop(), SCREEN_W, bandBottom() - bandTop(), gfx::WHITE);
+  char t[8];
+  if (kind == K_TIMER) Timer::figures(Timer::rang() * 1000UL, t, sizeof(t));
+  else                 Alarm::timeStr(Alarm::ringMinute(), t, sizeof(t));
+  bigFigures(t, figuresY());
+  if (outlined) hollow(bandTop(), bandBottom());
 }
 
 bool saveFailed = false;
@@ -139,6 +190,7 @@ void enter() {
   else if (kind == K_REMIND) Remind::started();
   else                       Alarm::started();
   startedAt = millis();
+  outlined = false;
   gfx::clear(gfx::WHITE);
   ui::topBar(kind == K_TIMER ? "Timer" : kind == K_REMIND ? "Reminder" : "Alarm");
   paintBarTime();
@@ -153,9 +205,12 @@ void enter() {
     ui::keys("Stop", "Snooze", "Desktop");
   }
   sound();
+  // The panel at its animation speed, so the flash keeps up with beeps
+  // 90 ms long; only while it rings.
+  if (kind != K_REMIND) Display::animate(true);
 }
 
-void leave() { Buzzer::stop(); up = false; }
+void leave() { Buzzer::stop(); Display::animate(false); up = false; }
 
 bool saved(bool ok) {
   if (!ok) {
@@ -204,6 +259,7 @@ void tick(uint32_t now) {
     return;
   }
   if (!Buzzer::busy()) sound();
+  if (kind != K_REMIND && Buzzer::toneOn() != outlined) { outlined = !outlined; paintFigures(); }
   if (Clock::minuteOfDay() != shownMin) paintBarTime();
 }
 
@@ -232,4 +288,5 @@ int32_t secondsToWake() {
 
 }  // namespace Ring
 
-const App app_alarm = { "Alarm", nullptr, enter, leave, event, tick, 100 };
+// Ticked every 8 ms, to follow the beeps (was 100).
+const App app_alarm = { "Alarm", nullptr, enter, leave, event, tick, 8 };

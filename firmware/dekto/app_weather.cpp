@@ -14,6 +14,7 @@
 //
 //   The radio goes back down on the way out, but only if this screen was what
 //   brought it up. A connection somebody else is holding is not ours to drop.
+#include "ring.h"
 #include "apps.h"
 #include "settings.h"
 #include "gfx.h"
@@ -504,7 +505,7 @@ void startRefresh() {
   }
 }
 
-void enter() {
+void show() {
   gfx::clear(gfx::WHITE);
   shownAge[0] = 0;
   if (Wx::fetching()) busy=true;
@@ -513,6 +514,35 @@ void enter() {
   drawAge();
   ui::keys(Net::needsSetup() ? "Network" : "Refresh", "Back", "Desktop");
   shownRev = Wx::revision();
+}
+
+bool haveShots() {
+  if (!shotA) shotA = (uint8_t*)malloc(SCREEN_BYTES);
+  if (!shotB) shotB = (uint8_t*)malloc(SCREEN_BYTES);
+  return shotA && shotB;
+}
+
+// shotA slides out and the screen as it now stands slides in, from the right
+// for +1.
+void startSlide(int8_t dir) {
+  ui::takeScreen(shotB);
+  slideDir = dir;
+  slideAt = millis();
+  sliding = true;
+  Display::animate(true);
+  slideFrame(slideAt);
+}
+
+// Opening it plays the slide between cities, with nothing to slide out
+// (2026-12-23). Not on the way back from an alarm or from Network: those
+// return to a screen that was already here.
+void enter() {
+  const bool back = Ring::returning() || OS::returningFrom(&app_wifi);
+  show();
+  if (back || calmMotion || !haveShots()) return;
+  memset(shotA, 0xFF, SCREEN_BYTES);
+  pageWheel.reset();
+  startSlide(1);
 }
 
 void leave() {
@@ -541,19 +571,13 @@ bool event(const Event& e) {
     Buzzer::sfx(SFX_TICK);
     pageWheel.turn(e.v, millis());
     sliding = false;
-    if (!shotA) shotA = (uint8_t*)malloc(SCREEN_BYTES);
-    if (!shotB) shotB = (uint8_t*)malloc(SCREEN_BYTES);
-    if (shotA && shotB) ui::takeScreen(shotA);
+    const bool shots = haveShots();
+    if (shots) ui::takeScreen(shotA);
     Wx::setCity(n);
-    enter();                    // redraws the whole screen under the new title
-    if (!shotA || !shotB || calmMotion) return true;   // Limit animations: no slide
+    show();                     // redraws the whole screen under the new title
+    if (!shots || calmMotion) return true;   // Limit animations: no slide
     // Then the new city slides in over the old, from the side the wheel turned.
-    ui::takeScreen(shotB);
-    slideDir = e.v > 0 ? 1 : -1;
-    slideAt = millis();
-    sliding = true;
-    Display::animate(true);
-    slideFrame(slideAt);
+    startSlide(e.v > 0 ? 1 : -1);
     return true;
   }
   return false;

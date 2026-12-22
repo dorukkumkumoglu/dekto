@@ -8,16 +8,19 @@
 // from that page straight to Dekto over the hotspot's WPA2 link and never
 // touches the internet or any website.
 //
-// A key is saved the moment it is sent. A WiFi network is held until Finish
-// (on the page, or Done on Dekto), because joining it means leaving the
-// hotspot; Dekto then joins it and shows whether that worked, and only a
-// network that joins is remembered. The hotspot closes at Finish, when the
-// screen is left by any key, or TIMEOUT_MS after the last thing anyone did.
+// A key or a WiFi network is saved the moment it is sent, and as many networks
+// as Net keeps (MAX_SAVED) can be added in one go. Only the joining waits for
+// Finish (on the page, or Done on Dekto), because it means leaving the hotspot;
+// Dekto then tries the networks added, the ones it saw in the scan first, until
+// one takes, and shows how that went. A network that did not join stays saved.
+// The hotspot closes at Finish, when the screen is left by any key, or
+// TIMEOUT_MS after the last thing anyone did.
 //
 // Any address opened on the hotspot lands on the page (a catch-all DNS), so a
 // phone usually shows it by itself as a sign-in page.
 #pragma once
 #include <stdint.h>
+#include "net.h"
 
 namespace KeySetup {
 
@@ -32,7 +35,7 @@ enum Phase : uint8_t {
   WAITING,    // up, nobody on it
   JOINED,     // a phone or computer is on it
   CLOSING,    // Finish was pressed; the page gets a moment to arrive
-  JOINING,    // the hotspot is down; joining the network chosen on the page
+  JOINING,    // the hotspot is down; joining a network added on the page
   DONE,       // all finished; see keySaved(), keyRemoved(), wifi()
   TIMED_OUT,  // closed with nothing changed
 };
@@ -52,6 +55,9 @@ const char* address();      // "192.168.4.1"
 
 bool keySaved();            // this session
 bool keyRemoved();
-const char* wifi();         // the network chosen on the page, or ""
+uint8_t wifiCount();        // networks added this session
+const char* wifi();         // the last one added; from JOINING on, the one being
+                            // joined, or whose failure() is shown; or ""
+Net::Fail failure();        // DONE without a connection: why the first try failed
 
 }  // namespace KeySetup

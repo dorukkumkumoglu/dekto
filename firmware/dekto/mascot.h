@@ -65,9 +65,9 @@ void jump(float pxPerSec);           // up, now, wherever it is
 // its layers (back shell, boards and battery, display, front shell, key caps),
 // fanned out up and to the right, then goes back together. The face stays on
 // the display layer, so it is still itself: it looks about and blinks. The
-// battery shows `batteryPct` (its bars run when `charging`) and the XIAO's LED
+// battery shows `batteryPct` and the XIAO's LED
 // blinks. Off, it is assembled at once.
-void setExploded(bool on, uint8_t batteryPct = 100, bool charging = false);
+void setExploded(bool on, uint8_t batteryPct = 100);
 void setMood(Mood m, uint32_t now);  // a change restarts that mood's entrance
 Mood mood();
 void paint();                        // after a screen clear: draw the current frame

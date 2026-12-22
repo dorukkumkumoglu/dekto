@@ -82,9 +82,9 @@ void* bigAlloc(size_t n) {
   return malloc(n);
 }
 
-// A touch slower since 2026-12-16 (300 and 221 ms); back keeps forward's pace.
+// A touch slower since 2026-12-16 (was 300 ms). Back turns at the same
+// speed as forward since 2026-12-18 (it was 250 ms).
 constexpr uint32_t FLIP_MS = 340;
-constexpr uint32_t FLIP_BACK_MS = 250;
 constexpr uint32_t FIRST_FRAME_MS = 24;
 
 void noteChrome();
@@ -348,8 +348,8 @@ void notePage(uint8_t idx) {
   if (remind) {
     char when[48] = "Reminder set for ", day[16], hm[8];
     if (Clock::localValid()) {
-      Remind::dayStr(remind, Clock::epoch(), Clock::utcOffset(), day, sizeof(day));
-      Remind::timeStr(remind, Clock::utcOffset(), hm, sizeof(hm));
+      Remind::dayStr(remind, Clock::epoch(), Clock::utcOffset(remind), day, sizeof(day));
+      Remind::timeStr(remind, Clock::utcOffset(remind), hm, sizeof(hm));
       snprintf(when + strlen(when), sizeof(when) - strlen(when), "%s %s", day, hm);
     } else strlcat(when, "a time not known yet", sizeof(when));
     clockIcon(PAD_X, y - 2);
@@ -562,8 +562,8 @@ void takeNote(uint32_t now) {
     talk = TK_SAVED;
     if (when) {
       char day[16], hm[8];
-      Remind::dayStr(when, Clock::epoch(), Clock::utcOffset(), day, sizeof(day));
-      Remind::timeStr(when, Clock::utcOffset(), hm, sizeof(hm));
+      Remind::dayStr(when, Clock::epoch(), Clock::utcOffset(when), day, sizeof(day));
+      Remind::timeStr(when, Clock::utcOffset(when), hm, sizeof(hm));
       snprintf(heardWhen, sizeof(heardWhen), "Reminder set for %s %s", day, hm);
     }
     Buzzer::sfx(SFX_SELECT, CAT_ALERT);
@@ -691,7 +691,7 @@ void startTurn(uint8_t n, int8_t direction, bool fast) {
   ui::takeScreen(shotB);
   cachedPage = true;
   slideDir = direction;
-  turnDuration = fast ? FAST_TURN_MS : (slideDir > 0 ? FLIP_MS : FLIP_BACK_MS)*10/(10+3*noteWheel.speed);
+  turnDuration = fast ? FAST_TURN_MS : FLIP_MS*10/(10+3*noteWheel.speed);
   noteCurl = fast ? .94f : noteWheel.curl();
   slideAt = millis() - FIRST_FRAME_MS;
   sliding = true;
@@ -819,4 +819,4 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_notes = { "Notes", iconNotes, enter, leave, event, tick, 15, suspendNotes, resumeNotes };
+const App app_notes = { "Notes", iconNotes, enter, leave, event, tick, 15, suspendNotes, resumeNotes, APP_REVEALS };

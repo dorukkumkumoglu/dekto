@@ -69,6 +69,9 @@ void play(const Note* seq, uint8_t n, uint8_t cat = CAT_APP, int8_t oct = 0);
 void stop();
 void tick(uint32_t now);
 bool busy();
+// A note of a play() sequence is sounding now, not a rest between notes:
+// the ring screen flashes its figures with the beeps.
+bool toneOn();
 
 // For measuring the evening-out with the mic (AI SOUND EVEN): a pack's
 // phrase, prepared as play() would, then sounded one note at a time and held

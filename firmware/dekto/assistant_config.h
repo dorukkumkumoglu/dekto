@@ -105,8 +105,8 @@ constexpr char INSTRUCTIONS[] =
 // dictation); the model decides when to use it. $10 per 1,000 searches plus the
 // retrieved text at the model's token rates (pricing page, 2026-11-04). "low"
 // context: the lookup a 100-word answer needs, faster and cheaper than the
-// default. The approximate location makes "weather today" mean here; it is the
-// city the weather app is set to (WX_LAT/WX_LON in config.h).
+// default. The approximate location makes "weather today" mean here: Weather's
+// first city, with its time zone. These are for that city until it is changed.
 constexpr bool WEB_SEARCH_DEFAULT = true;      // Settings > AI > Web search
 constexpr bool KEEP_CONNECTED_DEFAULT = true;  // Settings > AI > Keep connected
 constexpr char SEARCH_CONTEXT[] = "low";

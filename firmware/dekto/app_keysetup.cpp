@@ -5,8 +5,8 @@
 // The phone or computer does all the typing.
 //
 // Switch 1 is Done once something has been saved. Leaving by any key also
-// finishes: a key is already saved, and a network chosen on the page is still
-// joined, in the background.
+// finishes: a key or network is already saved, and a network added on the page
+// is still joined, in the background.
 #include "apps.h"
 #include "gfx.h"
 #include "ui.h"
@@ -21,10 +21,12 @@ KeySetup::Phase shown = KeySetup::OFF;
 bool     shownChanged = false;
 uint32_t shownSec = 0xFFFFFFFF;
 char     clockText[24];        // "m:ss"; sized for any uint32_t so the compiler can see it fits
+uint8_t  shownNets = 0;       // networks added, as last shown
+char     shownJoin[Net::SSID_CAP] = "";   // the network "Joining" names
 const char* shownStatus = nullptr;   // a literal from status(): compared by pointer
 
 bool hotspot(KeySetup::Phase p) { return p == KeySetup::WAITING || p == KeySetup::JOINED; }
-bool anyChange() { return KeySetup::keySaved() || KeySetup::keyRemoved() || KeySetup::wifi()[0]; }
+bool anyChange() { return KeySetup::keySaved() || KeySetup::keyRemoved() || KeySetup::wifiCount(); }
 
 void timeLeft(uint32_t now) {
   uint32_t s = (KeySetup::remainingMs(now) + 999) / 1000;
@@ -32,11 +34,15 @@ void timeLeft(uint32_t now) {
 }
 
 const char* status() {
-  bool key = KeySetup::keySaved(), gone = KeySetup::keyRemoved(), net = KeySetup::wifi()[0];
+  bool key = KeySetup::keySaved(), gone = KeySetup::keyRemoved(), net = KeySetup::wifiCount();
   if ((key || gone) && net) return "Key, WiFi";
   if (key) return "Key saved";
   if (gone) return "Key removed";
-  if (net) return "WiFi chosen";
+  if (net) {
+    static const char* const SAVED[] = { "WiFi saved", "2 WiFi saved", "3 WiFi saved", "4 WiFi saved" };
+    static_assert(sizeof(SAVED) / sizeof(SAVED[0]) == Net::MAX_SAVED, "one per count");
+    return SAVED[KeySetup::wifiCount() - 1];
+  }
   return KeySetup::phase() == KeySetup::JOINED ? "Connected" : "Waiting";
 }
 
@@ -57,19 +63,21 @@ void middle(const char* big, const char* small) {
 }
 
 // How it ended. The join's wording is the chooser's: what to do next, not
-// just "could not connect".
+// just "could not connect". With several networks added, the second line names
+// the one it is about.
 void result() {
   const char* net = KeySetup::wifi();
-  if (net[0]) {
+  bool many = KeySetup::wifiCount() > 1;
+  if (KeySetup::wifiCount()) {
     if (Net::connectedTo(net)) {
       ui::alert("Connected", KeySetup::keySaved() ? "Key saved too." : net, "OK");
       return;
     }
-    switch (Net::failure()) {
-      case Net::FAIL_PASSWORD:  ui::alert("Wrong password", "Set it up again.", "OK"); break;
-      case Net::FAIL_NOT_FOUND: ui::alert("Not found", "2.4 GHz networks only", "OK"); break;
-      case Net::FAIL_TIMEOUT:   ui::alert("No address", "The router did not reply.", "OK"); break;
-      default:                  ui::alert("Not connected", "The join was refused.", "OK"); break;
+    switch (KeySetup::failure()) {
+      case Net::FAIL_PASSWORD:  ui::alert("Wrong password", many ? net : "Set it up again.", "OK"); break;
+      case Net::FAIL_NOT_FOUND: ui::alert("Not found", many ? net : "2.4 GHz networks only", "OK"); break;
+      case Net::FAIL_TIMEOUT:   ui::alert("No address", many ? net : "The router did not reply.", "OK"); break;
+      default:                  ui::alert("Not connected", many ? net : "The join was refused.", "OK"); break;
     }
     return;
   }
@@ -83,6 +91,8 @@ void paint(uint32_t now) {
   gfx::clear(gfx::WHITE);
   shown = p;
   shownChanged = anyChange();
+  shownNets = KeySetup::wifiCount();
+  strlcpy(shownJoin, KeySetup::wifi(), sizeof(shownJoin));
   if (hotspot(p)) {
     timeLeft(now);
     shownSec = KeySetup::remainingMs(now) / 1000;
@@ -157,10 +167,11 @@ void tick(uint32_t now) {
   KeySetup::tick(now);
   KeySetup::Phase p = KeySetup::phase();
   if (KeySetup::active() || p == KeySetup::JOINING) Input::markActivity();   // no idle sleep mid-setup
-  if (p != shown || (hotspot(p) && anyChange() != shownChanged)) {
+  bool nextJoin = p == KeySetup::JOINING && strcmp(KeySetup::wifi(), shownJoin);
+  if (p != shown || nextJoin || (hotspot(p) && anyChange() != shownChanged)) {
     if (p == KeySetup::DONE) {
       const char* net = KeySetup::wifi();
-      Buzzer::sfx(net[0] && !Net::connectedTo(net) ? SFX_DENY : SFX_SELECT);
+      Buzzer::sfx(KeySetup::wifiCount() && !Net::connectedTo(net) ? SFX_DENY : SFX_SELECT);
     } else if (p == KeySetup::TIMED_OUT || p == KeySetup::FAILED) {
       Buzzer::sfx(SFX_DENY);
     } else if (hotspot(p) && anyChange() && !shownChanged) {
@@ -170,7 +181,11 @@ void tick(uint32_t now) {
     return;
   }
   if (!hotspot(p)) return;
-  if (status() != shownStatus) {       // a phone joined or left
+  if (KeySetup::wifiCount() != shownNets) {   // one more network saved
+    shownNets = KeySetup::wifiCount();
+    Buzzer::sfx(SFX_SELECT);
+  }
+  if (status() != shownStatus) {       // a phone joined or left, or saved more
     shownStatus = status();
     ui::row(CONTENT_Y + ui::extraHeight() / 2 + 3 * ui::ROW_H, "Status", shownStatus, false, false);
   }

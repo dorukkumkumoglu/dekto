@@ -19,6 +19,7 @@
 #include "display.h"
 #include "os.h"
 #include "apps.h"
+#include "crash.h"
 #include <Preferences.h>
 #include <atomic>
 #include <new>
@@ -114,6 +115,11 @@ int16_t parseHhmm(const char* t) {
   if (sscanf(t,"%d:%d%n",&h,&m,&n)!=2 || t[n] || h<0 || h>23 || m<0 || m>59) return -1;
   return (int16_t)(h*60+m);
 }
+// A time the model gave, as local wall time, to UTC by the offset that day has.
+uint32_t localTime(const char* t) {
+  uint32_t wall=Remind::parse(t,0);
+  return wall?Clock::toUtc(wall):0;
+}
 std::atomic<size_t> publishedBytes{0};
 size_t copiedBytes=0;
 bool questionPublished=false;
@@ -184,6 +190,10 @@ Timing workTiming,lastTiming;
 // left on screen over a connection that has since come up.
 bool netFail=false;
 void fail(const char* text) { strlcpy(lastError,text,sizeof(lastError)); current=ERROR; netFail=false; }
+// A failure while recording has to stop the worker too, and the turn ends as a
+// cancelled one does, which used to put the screen back to idle and take the
+// message with it. Kept here until the worker has stopped; see tick().
+char abortError[128]={};
 void failWaiting(const char* text) { fail(text); netFail=true; }
 void workFail(const char* text) { strlcpy(workError,text,sizeof(workError)); }
 void acquire() { if (!claim) { Power::suppress(true); claim=true; } }
@@ -435,6 +445,7 @@ void serialTick() {
     }
     // Test hooks for the animations: open an app, press keys, read the
     // panel's frame timing (Display::printStats).
+    else if (!strcmp(line,"AI CRASH")) Crash::print();
     else if (!strcmp(line,"AI FPS")) Display::printStats();
     else if (!strncmp(line,"AI OPEN ",8)) {
       const char* n = line+8;
@@ -568,7 +579,7 @@ bool streamEvent(const char* data,void* context) {
       // refuse it by length rather than save a silently clipped note.
       strlcpy(workNote,note?note:"",sizeof(workNote));
       const char* when=stringAt(args.p,"time");
-      workNoteAt=when && when[0]?Remind::parse(when,Clock::utcOffset()):0;
+      workNoteAt=when && when[0]?localTime(when):0;
       workNoteSeen=true;
     }
     if (kind && name && !strcmp(kind,"function_call") && !strcmp(name,"weather_city") && workCityCount<CITY_OPS) {
@@ -606,7 +617,7 @@ bool streamEvent(const char* data,void* context) {
       Json args(cJSON_Parse(raw?raw:""));
       const char* text=stringAt(args.p,"text");
       RemindAdd& op=workRemAdd[workRemAddCount++];
-      op.at=Remind::parse(stringAt(args.p,"time"),Clock::utcOffset());
+      op.at=localTime(stringAt(args.p,"time"));
       strlcpy(op.text,text?text:"",sizeof(op.text));
     }
     if (kind && name && !strcmp(kind,"function_call") && !strcmp(name,"remove_reminder") && workRemDelCount<REMIND_OPS) {
@@ -1225,12 +1236,18 @@ bool addSearchTool(cJSON* req) {
   if (!cJSON_IsArray(tools) || !tool) { cJSON_Delete(tool); return false; }
   if (!cJSON_AddItemToArray(tools,tool)) { cJSON_Delete(tool); return false; }
   cJSON* where=cJSON_AddObjectToObject(tool,"user_location");
+  // Home is Weather's first city. Its country is not known, only its time
+  // zone, which tells one London from another; the default city has both.
+  const char* city=Wx::cityNameUtf8(0);
+  const char* zone=Clock::zoneName();
+  const bool standard=!strcmp(city,SEARCH_CITY);
+  if (standard) zone=SEARCH_TIMEZONE;
   return cJSON_AddStringToObject(tool,"type","web_search") &&
     cJSON_AddStringToObject(tool,"search_context_size",SEARCH_CONTEXT) && where &&
     cJSON_AddStringToObject(where,"type","approximate") &&
-    cJSON_AddStringToObject(where,"country",SEARCH_COUNTRY) &&
-    cJSON_AddStringToObject(where,"city",SEARCH_CITY) &&
-    cJSON_AddStringToObject(where,"timezone",SEARCH_TIMEZONE);
+    (!standard || cJSON_AddStringToObject(where,"country",SEARCH_COUNTRY)) &&
+    cJSON_AddStringToObject(where,"city",city) &&
+    (!*zone || cJSON_AddStringToObject(where,"timezone",zone));
 }
 // `condense` is a NOTE turn whose transcript was too long or may name a time:
 // no history, its own instructions, and save_note forced rather than offered.
@@ -1309,7 +1326,7 @@ bool ask(Client& client,char* body,Mode m) {
     size_t rn=strlcpy(rems,Remind::count()?"Reminders (notes with a time), soonest first:":"Reminders: none.",sizeof(rems));
     for (uint8_t i=0;i<Remind::count() && rn<sizeof(rems);++i) {
       char when[20];
-      if (Clock::localValid()) Remind::isoStr(Remind::at(i),Clock::utcOffset(),when,sizeof(when));
+      if (Clock::localValid()) Remind::isoStr(Remind::at(i),Clock::utcOffset(Remind::at(i)),when,sizeof(when));
       else strlcpy(when,"time unknown",sizeof(when));
       rn+=snprintf(rems+rn,sizeof(rems)-rn," %u. %s %.*s.",(unsigned)(i+1),when,(int)Remind::TEXT_MAX,Remind::text(i));
     }
@@ -1560,8 +1577,8 @@ void applyTools() {
     if (i && n==workRemDel[i-1]) continue;
     char hm[8]="",day[16]="";
     if (Clock::localValid() && n>=1 && n<=Remind::count()) {
-      Remind::timeStr(Remind::at((uint8_t)(n-1)),Clock::utcOffset(),hm,sizeof(hm));
-      Remind::dayStr(Remind::at((uint8_t)(n-1)),Clock::epoch(),Clock::utcOffset(),day,sizeof(day));
+      Remind::timeStr(Remind::at((uint8_t)(n-1)),Clock::utcOffset(Remind::at((uint8_t)(n-1))),hm,sizeof(hm));
+      Remind::dayStr(Remind::at((uint8_t)(n-1)),Clock::epoch(),Clock::utcOffset(Remind::at((uint8_t)(n-1))),day,sizeof(day));
     }
     Remind::Result r=n>=1?Remind::remove((uint8_t)(n-1)):Remind::MISSING;
     if (r==Remind::OK && !*hm) snprintf(line,sizeof(line),"Removed the reminder. Its note stays in Notes.");
@@ -1576,8 +1593,8 @@ void applyTools() {
     Remind::Result r=op.at?Remind::add(op.text,op.at):Remind::PAST;
     if (r==Remind::OK) {
       char hm[8],day[16];
-      Remind::timeStr(op.at,Clock::utcOffset(),hm,sizeof(hm));
-      Remind::dayStr(op.at,Clock::epoch(),Clock::utcOffset(),day,sizeof(day));
+      Remind::timeStr(op.at,Clock::utcOffset(op.at),hm,sizeof(hm));
+      Remind::dayStr(op.at,Clock::epoch(),Clock::utcOffset(op.at),day,sizeof(day));
       // "today" and "tomorrow" read as words in a sentence; a date as it is.
       if (!strcmp(day,"Today") || !strcmp(day,"Tomorrow")) day[0]=(char)(day[0]-'A'+'a');
       snprintf(line,sizeof(line),"Reminder set for %s %s, in Notes.",day,hm);
@@ -1818,13 +1835,17 @@ void finishRecording() {
   audioDone.store(true,std::memory_order_release);
 }
 void cancel() {
-  pendingLaunch=-1;
+  pendingLaunch=-1; abortError[0]=0;
   // The worker is streaming out of `wav` during recording, so the buffer is
   // freed by the completion path, never here.
   if (current==RECORDING) { stopMic(); audioDone.store(true,std::memory_order_release); }
   if (workerActive) { cancelled.store(true); current=CANCELLING; }
   else if (current==RECORDING) { freeAudio(); release(); current=IDLE; }
 }
+namespace { void abortTurn(const char* text) {
+  cancel(); fail(text);
+  if (workerActive) strlcpy(abortError,text,sizeof(abortError));
+} }
 void tick(uint32_t now) {
   serialTick();
   if (current==ERROR && netFail && Net::state()==Net::ONLINE && Clock::valid()) {
@@ -1844,7 +1865,7 @@ void tick(uint32_t now) {
       size_t got=0;
       esp_err_t err=i2s_channel_read(mic,raw,sizeof(raw),&got,0);
       if (err!=ESP_OK && err!=ESP_ERR_TIMEOUT) {
-        cancel(); fail("Microphone read failed. Check Mic app."); break;
+        abortTurn("Microphone read failed. Check Mic app."); break;
       }
       if (!got) break;
       lastSampleAt=now;
@@ -1867,7 +1888,7 @@ void tick(uint32_t now) {
     // recording starts later in the same iteration, inside dispatch(), after a
     // full panel flush. So these stamps are routinely *newer* than `now`, and
     // an unsigned subtraction wraps to ~4.29e9 and trips every guard at once.
-    if (current==RECORDING && (int32_t)(now-lastSampleAt)>2000) { cancel(); fail("No microphone data. Check wiring in Mic app."); }
+    if (current==RECORDING && (int32_t)(now-lastSampleAt)>2000) abortTurn("No microphone data. Check wiring in Mic app.");
     else if (current==RECORDING && (written>=PCM_CAP || (int32_t)(now-recordAt)>=(int32_t)(RECORD_SECONDS*1000))) finishRecording();
   }
   if (workerActive) {
@@ -1903,7 +1924,11 @@ void tick(uint32_t now) {
       return;
     }
     workerActive=false; lastTiming=workTiming; freeAudio(); release();
-    if (cancelled.load()) { lastQuestion[0]=lastAnswer[0]=0; ++textRevision; current=IDLE; return; }
+    if (cancelled.load()) {
+      lastQuestion[0]=lastAnswer[0]=0; ++textRevision;
+      if (abortError[0]) { fail(abortError); abortError[0]=0; } else current=IDLE;
+      return;
+    }
     if (!workOK) { fail(workError); return; }
     strlcpy(lastQuestion,finalQuestion(),sizeof(lastQuestion));
     if (turnMode!=CHAT) {

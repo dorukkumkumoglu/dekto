@@ -35,6 +35,9 @@ void reset();                   // back to idle, the length unchanged
 
 // Milliseconds left, running or paused; the length when idle.
 uint32_t leftMs();
+// Milliseconds this run was started or extended for, 0 when idle: the
+// Timer page's sweep turns once over it.
+uint32_t runMs();
 // The figures for leftMs(): rounded up, so it shows 5:00 for the first
 // second and rings as 0:00 arrives. "05:00" into at least 6 bytes.
 void     figures(uint32_t ms, char* out, size_t cap);

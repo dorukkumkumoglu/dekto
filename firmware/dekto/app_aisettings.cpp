@@ -215,4 +215,5 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_aisettings = { "AI", iconAssistant, enter, nullptr, event, tick, 15 };
+const App app_aisettings = { "AI", iconAssistant, enter, nullptr, event, tick, 15,
+    nullptr, nullptr, APP_SLIDES | APP_REVEALS };

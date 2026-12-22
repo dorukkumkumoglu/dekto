@@ -239,4 +239,5 @@ void tick(uint32_t now) {
 
 }  // namespace
 
-const App app_sound = { "Microphone test", iconSound, enter, leave, event, tick, 66 };
+const App app_sound = { "Microphone test", iconSound, enter, leave, event, tick, 66,
+    nullptr, nullptr, APP_SLIDES };

@@ -249,6 +249,7 @@ uint8_t volume() {
 void setCategories(uint8_t mask) {
   AudioLock lock(audioMutex); cats = mask; }
 bool busy() { AudioLock lock(audioMutex); return seq != nullptr || sounding; }
+bool toneOn() { AudioLock lock(audioMutex); return seq != nullptr && sounding; }
 
 void stop() {
   AudioLock lock(audioMutex);

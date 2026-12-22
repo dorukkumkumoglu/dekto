@@ -11,6 +11,7 @@
 #include "news.h"
 #include "assistant.h"
 #include "ring.h"
+#include "crash.h"
 #include <math.h>
 #include <string.h>
 
@@ -37,12 +38,10 @@ static const App* cur() { return stack[sp - 1]; }
 // slide (ui::slideRows). The new screen is drawn whole first, then the two
 // are moved across; nothing ticks until it lands, and any press lands it
 // at once.
-static bool settingsChild(const App* a) {
-  return a == &app_wifi || a == &app_aisettings || a == &app_soundset || a == &app_perfset ||
-         a == &app_uiset || a == &app_sound || a == &app_system;
-}
+// Which ones is each screen's own flag (APP_SLIDES), and only over Settings:
+// the Assistant can open them from anywhere.
 static bool slides(const App* parent, const App* child) {
-  return parent == &app_settings && settingsChild(child);
+  return parent == &app_settings && (child->flags & APP_SLIDES);
 }
 constexpr size_t SHOT_BYTES = (size_t)SCREEN_H * (SCREEN_W / 8);
 static uint8_t* shotA = nullptr;          // the screen leaving
@@ -72,21 +71,9 @@ constexpr int16_t  REV_Y0 = CONTENT_Y, REV_RB = SCREEN_W / 8;
 
 constexpr uint32_t REV_GAP_MS = 22;       // each row starts this much after the one above
 constexpr uint32_t REV_MS = 300, REV_MORE_MS = 14;   // the top row's time, and each next one's more
-constexpr float    REV_TRAVEL = 0.4f;     // of the screen's width: from where the words start
 static bool        revealing = false;
 
-static bool reveals(const App* a) {
-  return a == &app_settings || a == &app_wifi || a == &app_aisettings || a == &app_soundset ||
-         a == &app_perfset || a == &app_uiset || a == &app_wifiscan || a == &app_notes;
-}
-
-// Out of the back of the overshoot: 1 to 0, dipping a little below once.
-static float revLeft(float t) {
-  if (t >= 1) return 0;
-  constexpr float C1 = 0.6f, C3 = C1 + 1;
-  const float u = t - 1;
-  return -(C3 * u * u * u + C1 * u * u);
-}
+static bool reveals(const App* a) { return a->flags & APP_REVEALS; }
 
 // Line `y` of the screen at rest, its words `off` px right (left when
 // negative), its own ground (the byte at each edge) filling in behind them.
@@ -111,8 +98,8 @@ static void revealFrame(uint32_t now) {
   for (int16_t i = 0; i < ui::listRows(); i++) {
     const float t = ((float)ms - i * REV_GAP_MS) / (float)(REV_MS + i * REV_MORE_MS);
     if (t < 1) moving = true;
-    const float k = t <= 0 ? 1.0f : revLeft(t);
-    const int16_t off = (int16_t)lroundf(SCREEN_W * REV_TRAVEL * k);
+    const float k = t <= 0 ? 1.0f : ui::cascade(t);
+    const int16_t off = (int16_t)lroundf(SCREEN_W * ui::CASCADE_TRAVEL * k);
     const int16_t y0 = REV_Y0 + i * ui::ROW_H, y1 = i + 1 == ui::listRows() ? ui::contentBottom() : y0 + ui::ROW_H;
     // Before its turn a row's words wait off to the right, out of sight.
     for (int16_t y = y0; y < y1; y++) revealLine(y, t <= 0 ? SCREEN_W : off);
@@ -151,6 +138,7 @@ static void enterCurrent(bool resume = false, int8_t dir = 0, bool reveal = fals
   // Whatever the last screen left running, the next starts at the usual
   // pace: an animation's fast mode never outlives its screen.
   Display::animate(false);
+  Crash::screen(cur()->name);
   gfx::clear(gfx::WHITE);
   if (resume) cur()->resume();
   else if (cur()->enter) cur()->enter();

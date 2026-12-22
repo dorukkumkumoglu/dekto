@@ -105,7 +105,7 @@ enum Tab : uint8_t { TAB_KEY, TAB_WIFI };
 enum Note : uint8_t {
   NOTE_NONE,
   NOTE_KEY_INVALID, NOTE_KEY_BUSY, NOTE_KEY_FAILED, NOTE_KEY_SAVED, NOTE_KEY_REMOVED,
-  NOTE_WIFI_NAME, NOTE_WIFI_PASS, NOTE_WIFI_SAVED,
+  NOTE_WIFI_NAME, NOTE_WIFI_PASS, NOTE_WIFI_LOCKED, NOTE_WIFI_FAILED, NOTE_WIFI_SAVED,
 };
 inline const char* noteText(Note n) {
   switch (n) {
@@ -116,11 +116,25 @@ inline const char* noteText(Note n) {
     case NOTE_KEY_REMOVED: return "Key removed.";
     case NOTE_WIFI_NAME:   return "Choose a network, or type its name (up to 32 characters).";
     case NOTE_WIFI_PASS:   return "WiFi passwords are 8 to 63 characters. Leave it empty for an open network.";
+    case NOTE_WIFI_LOCKED: return "That network needs a password.";
+    case NOTE_WIFI_FAILED: return "Dekto couldn't save that. Please try again.";
     default:               return nullptr;
   }
 }
 
 struct Ap { char ssid[33]; int8_t rssi; bool open; };
+
+inline bool inScan(const Ap* aps, uint8_t n, const char* s) {
+  for (uint8_t i = 0; i < n; i++) if (!strcmp(aps[i].ssid, s)) return true;
+  return false;
+}
+// Seen in the scan, and asking for a password.
+inline bool locked(const Ap* aps, uint8_t n, const char* s) {
+  for (uint8_t i = 0; i < n; i++) if (!strcmp(aps[i].ssid, s)) return !aps[i].open;
+  return false;
+}
+
+constexpr uint8_t SAVED_MAX = 4;       // Net::MAX_SAVED
 
 // Everything a page shows. The device fills it; tests build their own.
 struct View {
@@ -130,9 +144,11 @@ struct View {
   bool        changed = false;         // something saved this session: offer Finish
   const Ap*   aps = nullptr;           // the scan from before the hotspot came up
   uint8_t     nAps = 0;
-  const char* saved[4] = {};           // networks Dekto already knows
+  const char* saved[SAVED_MAX] = {};   // networks Dekto knows, the newest first
   uint8_t     nSaved = 0;
-  const char* pendingWifi = "";        // saved this session, joined at Finish
+  const char* lastWifi = "";           // the last network added this session
+  uint8_t     nWifi = 0;               // how many were; one is joined at Finish
+  const char* pick = "";               // after a refusal: the network it was about
 };
 
 constexpr char HEAD[] =
@@ -175,9 +191,9 @@ inline void tabs(Html& h, Tab t) {
 
 inline void note(Html& h, const View& v) {
   if (v.note == NOTE_WIFI_SAVED) {
-    h.add("<p class=\"msg\" role=\"status\">Saved. Dekto will join <strong>");
-    h.esc(v.pendingWifi);
-    h.add("</strong> when you finish setup.</p>");
+    h.add("<p class=\"msg\" role=\"status\">");
+    h.esc(v.lastWifi);
+    h.add(" is saved. Add another network, or finish setup.</p>");
     return;
   }
   const char* t = noteText(v.note);
@@ -188,13 +204,13 @@ inline void note(Html& h, const View& v) {
   h.add("</p>");
 }
 
-// Finish: shown once something was saved. It closes the hotspot and joins the
-// new network, if one was chosen.
+// Finish: shown once something was saved. It closes the hotspot and joins a
+// network added here, if any was.
 inline void finish(Html& h, const View& v) {
   if (!v.changed) return;
   h.add("<form class=\"finish\" method=\"post\" action=\"/done\">"
         "<p>Done here? Dekto closes this network");
-  h.add(v.pendingWifi[0] ? " and joins your WiFi." : ".");
+  h.add(v.nWifi ? " and joins your WiFi." : ".");
   h.add("</p><button type=\"submit\">Finish setup</button></form>");
 }
 
@@ -222,15 +238,36 @@ inline void keyTab(Html& h, const View& v) {
         "You can delete it there at any time.</p>");
 }
 
+inline bool known(const View& v, const char* s) {
+  for (uint8_t i = 0; i < v.nSaved; i++) if (!strcmp(v.saved[i], s)) return true;
+  return false;
+}
+
 inline void wifiTab(Html& h, const View& v) {
-  h.add("<p>Choose the network Dekto should use. Dekto joins it when you finish setup.</p>");
+  h.add("<p>Add each network Dekto should know, one at a time. Each is saved right away. "
+        "Dekto connects when you finish setup.</p>");
   if (v.nSaved) {
-    h.add("<p class=\"hint\">Already saved on Dekto: ");
+    h.add("<p class=\"hint\">Saved on Dekto: ");
     for (uint8_t i = 0; i < v.nSaved; i++) {
       if (i) h.add(", ");
       h.esc(v.saved[i]);
     }
-    h.add(".</p>");
+    h.add(".");
+    if (v.nSaved == SAVED_MAX) {
+      h.add(" That is as many as it keeps: a new one replaces ");
+      h.esc(v.saved[SAVED_MAX - 1]);
+      h.add(".");
+    }
+    h.add("</p>");
+  }
+  // What the list opens on: the network just refused, so a second try at its
+  // password is not saved under another name; else the strongest not saved yet.
+  bool typed = v.pick[0] && !inScan(v.aps, v.nAps, v.pick);
+  uint8_t sel = 0;
+  bool found = false;
+  for (uint8_t i = 0; i < v.nAps && !found; i++) {
+    found = (v.pick[0] && !typed) ? !strcmp(v.aps[i].ssid, v.pick) : !known(v, v.aps[i].ssid);
+    if (found) sel = i;
   }
   h.add("<form method=\"post\" action=\"/wifi\"><label for=\"ssid\">Network</label>"
         "<select id=\"ssid\" name=\"ssid\">");
@@ -238,14 +275,17 @@ inline void wifiTab(Html& h, const View& v) {
   for (uint8_t i = 0; i < v.nAps; i++) {
     h.add("<option value=\"");
     h.esc(v.aps[i].ssid);
-    h.add("\">");
+    h.add(i == sel ? "\" selected>" : "\">");
     h.esc(v.aps[i].ssid);
-    if (v.aps[i].open) h.add(" (open)");
+    if (known(v, v.aps[i].ssid)) h.add(" (saved)");
+    else if (v.aps[i].open) h.add(" (open)");
     h.add("</option>");
   }
   h.add("</select>"
         "<label for=\"other\">Or type a network name</label>"
-        "<input id=\"other\" name=\"other\" type=\"text\" maxlength=\"32\" "
+        "<input id=\"other\" name=\"other\" type=\"text\" maxlength=\"32\" value=\"");
+  if (typed) h.esc(v.pick);
+  h.add("\" "
         "autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\">"
         "<p class=\"hint\">For a hidden network, or one not in the list.</p>"
         "<label for=\"pass\">Password</label>"
@@ -253,7 +293,7 @@ inline void wifiTab(Html& h, const View& v) {
         "autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\">"
         "<button type=\"submit\">Save WiFi</button></form>"
         "<p class=\"tip\">Dekto works with 2.4 GHz networks. The list is from when "
-        "setup started.</p>");
+        "setup started. Passwords are first tried when you finish setup.</p>");
 }
 
 // The two tabs. Returns the length, or 0 when it does not fit.
@@ -284,11 +324,14 @@ inline size_t removePage(char* out, size_t cap) {
 }
 
 // After Finish. The hotspot goes down a moment later.
-inline size_t donePage(char* out, size_t cap, const char* joining) {
+inline size_t donePage(char* out, size_t cap, const char* joining, uint8_t nWifi) {
   Html h(out, cap);
   h.add(HEAD);
   h.add("<p><strong>All set.</strong> You can close this page.</p>");
-  if (joining && joining[0]) {
+  if (nWifi > 1) {
+    h.add("<p>Your networks are saved. Dekto is joining one of them now. "
+          "Its screen shows how that went.</p>");
+  } else if (nWifi) {
     h.add("<p>Dekto is joining <strong>");
     h.esc(joining);
     h.add("</strong> now. Its screen shows how that went.</p>");
@@ -299,6 +342,6 @@ inline size_t donePage(char* out, size_t cap, const char* joining) {
   return h.done();
 }
 
-constexpr size_t PAGE_CAP = 12288;   // a full scan with long, escaped names fits
+constexpr size_t PAGE_CAP = 16384;   // a full scan with long, escaped names fits
 
 }  // namespace KeySetupPage

@@ -36,6 +36,7 @@
 #include "notes.h"
 #include "splash.h"
 #include "alarm.h"
+#include "crash.h"
 #include "timer.h"
 #include "remind.h"
 #include "esp_sleep.h"
@@ -50,6 +51,7 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 void setup() {
   Power::confirmWake(); // a bumped key goes back to sleep before anything starts
   Serial.begin(115200); // USB CDC; never wait for a host
+  Crash::begin();       // why this start happened, before anything can add another
   Assistant::begin();
   // Bluetooth is never used and WiFi is off until a screen asks for it, which
   // is the single largest power saving in the build. 80 MHz costs nothing on a

@@ -60,6 +60,8 @@ float    stopFrom = 0;         // the angle a stop eases back from
 uint32_t stopAt = 0;
 bool     stopping = false;
 bool     animOn = false;
+bool     opening = false;
+uint32_t openAt = 0;
 uint8_t* face = nullptr;       // everything but the pendulum
 ui::Wheel wheel;
 
@@ -193,9 +195,42 @@ void paintWeight(float a, float r, bool shade = false) {
   }
 }
 
+// Opening (2026-12-23): the pendulum swings left, right and back to the
+// middle, and the face's parts slide in one after another, eased as a list's
+// rows are (ui::cascade) but from outside the panel: the tempo and its "BPM"
+// from the left, the beats and the tempo's name from the right. The arc of
+// ticks is there from the first frame and never moves. A press or a turn
+// puts the face down; the pendulum carries on from where it is.
+constexpr uint32_t OPEN_MS = 1100;                      // the pendulum's
+constexpr uint32_t PART_GAP_MS = 35, PART_MS = 340;     // each part's start, and its time
+constexpr float    OPEN_SWING = SWING * .8f;
+
+// One whole swing, its time eased at both ends so it starts and stops gently.
+float openAngle(uint32_t ms) {
+  if (ms >= OPEN_MS) return 0;
+  const float t = (float)ms / OPEN_MS;
+  return -OPEN_SWING * sinf(2 * 3.14159265f * t * t * (3 - 2 * t));
+}
+
+void paintParts(uint32_t ms) {
+  gfx::fillRect(0, CONTENT_Y, SCREEN_W, bottom() - CONTENT_Y, gfx::WHITE);
+  const int16_t mid = SCREEN_W / 2, arc = PIVOT_Y - (int16_t)((ARC_IN - 8) * cosf(SWING)) + 2, words = labelTop() - 4;
+  ui::shiftedInk(face, 0, CONTENT_Y, arc, 0, SCREEN_W);
+  const struct { int16_t top, end, left, right; int8_t from; } P[] = {
+    { arc, words, 0, mid, -1 }, { words, bottom(), 0, mid, -1 },
+    { arc, words, mid, SCREEN_W, 1 }, { words, bottom(), mid, SCREEN_W, 1 },
+  };
+  for (uint8_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) {
+    const float t = ((float)ms - i * PART_GAP_MS) / PART_MS;
+    if (t < 0) continue;                                // not its turn: out of sight
+    ui::shiftedInk(face, (int)lroundf(P[i].from * SCREEN_W * ui::cascade(t)), P[i].top, P[i].end, P[i].left, P[i].right);
+  }
+}
+
 // One frame: the face, then the pendulum over it.
 void paintPendulum(float a, float r) {
-  if (face) {
+  if (face && opening) paintParts(millis() - openAt);
+  else if (face) {
     for (int16_t y = CONTENT_Y; y < bottom(); y++)
       memcpy(Display::fb[y], face + y * (SCREEN_W / 8), SCREEN_W / 8);
   } else paintFace();
@@ -222,13 +257,23 @@ void animating(bool on) {
   Display::animate(on);
 }
 
+// Cut short: from here the pendulum eases upright as it does after a stop.
+void endOpening() {
+  if (!opening) return;
+  opening = false;
+  stopFrom = angle;
+  stopAt = millis();
+  stopping = true;
+  paintPendulum(angle, weightR);
+}
+
 uint64_t beatUs() { return (uint64_t)60000000ULL / cfg.metroBpm; }
 
-void enter() {
+void show() {
   gfx::clear(gfx::WHITE);
   ui::topBar("Metronome");
   if (!face) face = (uint8_t*)malloc(SCREEN_BYTES);
-  running = stopping = false;
+  running = stopping = opening = false;
   beat = 0;
   lit = 0xFF;
   wheel.reset();
@@ -236,6 +281,15 @@ void enter() {
   paintFace();
   paintPendulum(0, weightFor(cfg.metroBpm));
   ui::keys("Start/Stop", "Back", "Desktop", "Beats");
+}
+
+void enter() {
+  show();
+  if (!face || calmMotion) return;
+  opening = true;
+  openAt = millis();
+  animating(true);
+  paintPendulum(openAngle(0), weightR);
 }
 
 void leave() {
@@ -249,7 +303,7 @@ void suspendPractice() { Buzzer::stop(); animating(false); }
 
 void resumePractice() {
   bool wasRunning = running;
-  enter();
+  show();
   if (wasRunning) {
     running = true;
     nextBeatUs = esp_timer_get_time() + beatUs() / 2;
@@ -287,6 +341,7 @@ void stop() {
 bool event(const Event& e) {
   switch (e.type) {
     case EV_ENC: {
+      endOpening();
       int16_t d = wheel.turn(e.v, millis(), true);
       int32_t n = (int32_t)cfg.metroBpm + d;
       if (n < BPM_MIN) n = BPM_MIN;
@@ -303,11 +358,13 @@ bool event(const Event& e) {
       return true;
     }
     case EV_SELECT:
+      endOpening();
       if (running) stop(); else start();
       paintState();
       return true;
 
     case EV_SELECT_LONG:
+      endOpening();
       cfg.metroBeats = (uint8_t)(cfg.metroBeats % 6 + 1);
       if (cfg.metroBeats < 2) cfg.metroBeats = 2;
       settingsMarkDirty();
@@ -328,7 +385,11 @@ void tick(uint32_t now) {
   float r = weightR + (target - weightR) * .35f;        // the weight sliding along the rod
   if (fabsf(target - r) < .5f) r = target;
   if (!running) {
-    if (stopping) {
+    if (opening) {
+      const uint32_t ms = now - openAt;
+      if (ms >= OPEN_MS) opening = false;
+      paintPendulum(openAngle(ms), r);
+    } else if (stopping) {
       // Back to rest, eased out, in a third of a second.
       float t = (now - stopAt) / 330.f;
       if (t >= 1) { stopping = false; t = 1; }

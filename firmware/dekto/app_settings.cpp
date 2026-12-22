@@ -189,4 +189,5 @@ bool event(const Event& e) {
 
 void settingsFocus(uint8_t row) { focusRow = row; }
 
-const App app_settings = { "Settings", iconSettings, enter, leave, event, tick, 15 };
+const App app_settings = { "Settings", iconSettings, enter, leave, event, tick, 15,
+    nullptr, nullptr, APP_REVEALS };
