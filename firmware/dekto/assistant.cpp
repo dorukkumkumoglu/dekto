@@ -447,6 +447,23 @@ void serialTick() {
     // panel's frame timing (Display::printStats).
     else if (!strcmp(line,"AI CRASH")) Crash::print();
     else if (!strcmp(line,"AI FPS")) Display::printStats();
+    else if (!strcmp(line,"AI BATT")) {
+      // The gauge, and its pin as it is now: 32 readings, their spread wide
+      // when nothing drives the pin (a divider wire off).
+      uint32_t lo = 99999, hi = 0, sum = 0;
+      for (int i = 0; i < 32; i++) {
+        uint32_t mv = analogReadMilliVolts(PIN_VBAT);
+        if (mv < lo) lo = mv;
+        if (mv > hi) hi = mv;
+        sum += mv;
+        delay(1);
+      }
+      char use[24]; Power::useText(use, sizeof(use));
+      Serial.printf("AI BATT pin_mv=%u min=%u max=%u battery_mv=%u gauge_mv=%u percent=%u use=%s\n",
+        static_cast<unsigned>(sum/32), static_cast<unsigned>(lo), static_cast<unsigned>(hi),
+        static_cast<unsigned>(sum/32*VBAT_DIVIDER), static_cast<unsigned>(Power::volts()*1000),
+        static_cast<unsigned>(Power::percent()), use);
+    }
     else if (!strncmp(line,"AI OPEN ",8)) {
       const char* n = line+8;
       const App* a = !strcmp(n,"CLOCK") ? &app_clock : !strcmp(n,"WEATHER") ? &app_weather :

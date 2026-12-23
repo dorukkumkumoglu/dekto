@@ -2,6 +2,7 @@
 #include "gfx.h"
 #include "mascot.h"
 #include "desk.h"
+
 #include "apps.h"
 
 namespace Splash {
@@ -34,6 +35,7 @@ void tick(uint32_t now) {
     // desk: the mascot standing in the air above its own spot is what fills it.
     app_menu.enter();
     Mascot::moveTo(DESK_X, DESK_Y, DESK_W, DESK_H, Desk::MASCOT_SCALE, Desk::restore);
+    Mascot::camera(Desk::YAW, Desk::PITCH, now);
     Mascot::jump(LEAP_V);
     Mascot::paint();
     return;

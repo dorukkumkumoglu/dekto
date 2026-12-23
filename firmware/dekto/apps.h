@@ -5,7 +5,6 @@ extern const App app_menu;
 extern const App app_assistant;
 extern const App app_notes;
 extern const App app_tetris;
-extern const App app_moon;       // The Moon is Our Friend, a Playdate game on pdrt
 extern const App app_clock;      // analog, digital, and a stopwatch
 extern const App app_metronome;
 extern const App app_sound;      // the mic test, reached from Settings

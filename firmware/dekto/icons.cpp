@@ -282,20 +282,6 @@ void iconSettings(int16_t x, int16_t y, int16_t s) {
   R(6, 25, 4, 3);
 }
 
-// The Moon is Our Friend: the Earth with the game's googly eyes, and the Moon
-// as a crescent out on its orbit, the dots showing the way round.
-void iconMoon(int16_t x, int16_t y, int16_t s) {
-  BEGIN(x, y, s);
-  CIR(13, 19, 11);
-  G50(5, 23, 4, 3); G50(14, 25, 6, 3); G50(19, 21, 3, 2);   // continents
-  CIR(8, 16, 4); R(8, 16, 2, 2);                            // googly eyes
-  CIR(18, 16, 4); R(18, 16, 2, 2);
-  DISC(25, 7, 5);
-  WDISC(23, 6, 4);                                          // crescent
-  P(29, 14); P(30, 18); P(29, 22); P(27, 26); P(24, 29);    // orbit
-  P(17, 3); P(13, 4);
-}
-
 #undef R
 #undef W
 #undef O

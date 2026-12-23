@@ -43,9 +43,9 @@
 #include "esp_bt.h"
 #include <WiFi.h>
 
-// The Moon (app_moon.cpp) runs Lua on this task, and Lua's parser and VM
-// recurse on the C stack. The runtime fits in 16 KB on the Mac; the Xtensa
-// windowed ABI spends more per call, so twice that. The 8 KB default is not enough.
+// Sized for a game that ran Lua on this task (The Moon, removed 2026-12-23).
+// Everything else has been written and run with this much since, so measure
+// what the loop uses before lowering it toward the 8 KB default.
 SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 
 void setup() {

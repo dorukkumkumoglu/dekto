@@ -501,8 +501,8 @@ void direct(uint32_t now) {
     case WAKE: {
       // Switched on with the device. Slumped with its screen dark; the screen
       // comes on the way an old tube does, a line opening out; drowsy eyes, a
-      // blink, a stretch up as the keys fill one by one; then ^ ^, turned to
-      // its right the way it stands on the desk, for the splash to jump it
+      // blink, a stretch up as the keys fill one by one; then ^ ^, turned
+      // the way it stands on the desk, for the splash to jump it
       // there (Splash::LEAP_MS).
       constexpr float ON = 0.07f, LIT = 0.19f, BLINK = 0.26f, OPEN = 0.31f, READY = 0.37f;
       lookToX = 0; posTo = 0;
@@ -523,7 +523,7 @@ void direct(uint32_t now) {
         scaleTo = 1.04f; squashTo = -0.14f;            // up on its toes
       } else {
         f.eyes = E_HAPPY;                              // keys out: as Mascot::still() stands
-        lookToX = 0.35f; lookToY = 0.2f;
+        lookToX = -0.35f; lookToY = 0.2f;
         scaleTo = 1; squashTo = 0;
       }
       blinking = false;
@@ -832,6 +832,24 @@ void exploded(const Frame& f, float cx, float floorY, float room, float up) {
 
 // The character standing on `floorY` at `cx`, its half-width capped at `room`
 // and its top, jump and stretch included, kept `up` pixels above the floor.
+// The white front and everything on it, through `xf`.
+void frontOf(const Frame& f) {
+  box(-HALF + RIM, RIM, HALF - RIM, TALL - RIM, 0, gfx::WHITE);
+
+  // The front's contents slide toward where it looks — the screen most, as the
+  // nearest thing to a face — which is what sells the turn.
+  float fu = f.lookX * 4, fv = f.lookY * 3;
+  screenAndFace(f, fu, fv);
+  float gu = fu * 0.5f;
+  grille(f, gu);
+  box(PAD_U0 + gu, PAD_V0, PAD_U1 + gu, PAD_V1, PAD_R, gfx::BLACK);
+  for (uint8_t i = 0; i < 3; i++) keyFace(f, i, gu);
+}
+
+float camYaw = 0, camPitch = 0, camK = 0;   // camera(): how far over to it, 0..1
+bool  camOn = false;
+uint32_t camAt = 0;
+
 void body(const Frame& f, float cx, float floorY, float room, float up) {
   if (openK > 0.01f) { exploded(f, cx, floorY, room, up); return; }
   float S = UNIT * f.scale;
@@ -841,6 +859,13 @@ void body(const Frame& f, float cx, float floorY, float room, float up) {
   // Where the back face is, from the front: on whichever side it is turning
   // away from, and below it unless it is looking well down.
   float dx = -f.lookX * DEPTH * S, dy = turnY(f.lookY) * DEPTH * S;
+  if (camK > 0) {                          // on its way to the launcher's camera
+    const float c = cosf(camYaw), s = sinf(camYaw);
+    kx += (S * (1 + f.squash) * c - kx) * camK;
+    dx += (DEPTH * S * s - dx) * camK;
+    dy += (-DEPTH * S * camPitch * c - dy) * camK;
+    cx = cx + (roundf(cx - DEPTH * S * s / 2) - cx) * camK;
+  }
   // Out of headroom, the jump gives way first, then the stretch.
   float lift = f.lift, depth = DEPTH * S;
   if (lift >= 0) {                         // below the floor is a hopTo() on its way up
@@ -857,19 +882,14 @@ void body(const Frame& f, float cx, float floorY, float room, float up) {
   uint8_t n = cornerPts(CORNER, 0, 0, px, py, 0);
   n = cornerPts(BACK_CORNER, dx, dy, px, py, n);
   fillHull(px, py, n, gfx::BLACK);
-  box(-HALF + RIM, RIM, HALF - RIM, TALL - RIM, 0, gfx::WHITE);
-
-  // The front's contents slide toward where it looks — the screen most, as the
-  // nearest thing to a face — which is what sells the turn.
-  float fu = f.lookX * 4, fv = f.lookY * 3;
-  screenAndFace(f, fu, fv);
-  float gu = fu * 0.5f;
-  grille(f, gu);
-  box(PAD_U0 + gu, PAD_V0, PAD_U1 + gu, PAD_V1, PAD_R, gfx::BLACK);
-  for (uint8_t i = 0; i < 3; i++) keyFace(f, i, gu);
+  frontOf(f);
 }
 
 void render() {
+  if (camOn) {
+    const float t = fminf((lastFrame - camAt) / 250.0f, 1);
+    camK = t * t * (3 - 2 * t);
+  }
   if (backdrop) backdrop(sx, sy, sw, sh);
   else if (caw) gfx::fillRect(cax, cay, caw, cah, gfx::WHITE);
   else gfx::fillRect(sx, sy, sw, sh, gfx::WHITE);
@@ -885,12 +905,9 @@ void render() {
   if (f.lift < 0) {
     // Still coming up from under its new floor: no shadow on a floor above it.
   } else if (backdrop) {
-    // On a scene, the scene's shadow: a solid flat oval, as the desk's objects
-    // cast (Desk's shadow()), so standing still it is the desk's own mascot.
-    for (int16_t y = -3; y <= 3; y++) {
-      int16_t dx = (int16_t)lroundf((shw + 2) * sqrtf(1 - y * y / 9.0f));
-      gfx::hline((int16_t)cx - dx, (int16_t)floorY + 2 + y, 2 * dx + 1, gfx::BLACK);
-    }
+    // On a scene, the line the launcher's icons stand on. It shortens as it jumps.
+    const int16_t half = (int16_t)(shw + 9);
+    gfx::fillRoundRect((int16_t)cx - half, (int16_t)floorY, 2 * half, 5, 2, gfx::BLACK);
   } else {
     gfx::gray50((int16_t)cx - shw, (int16_t)floorY + 1, 2 * shw, 2, 1);
     gfx::gray50((int16_t)cx - shw + 4, (int16_t)floorY + 3, 2 * shw - 8, 2, 1);
@@ -930,19 +947,27 @@ void render() {
 
 }  // namespace
 
+static uint8_t stillEyes(StillFace face) {
+  static const uint8_t EYES[] = { E_HAPPY, E_OPEN, E_BLINK, E_WIDE, E_FLAT, E_SMILE, E_CROSS };
+  return face < sizeof(EYES) ? EYES[face] : (uint8_t)E_HAPPY;
+}
+
 void still(int16_t cx, int16_t floorY, float scale, StillFace face, float lookX, float lookY,
            float squash, float lift) {
   Frame f;
   f.scale = scale;
   f.lookX = lookX; f.lookY = lookY;
   f.squash = squash; f.lift = lift;
-  static const uint8_t EYES[] = { E_HAPPY, E_OPEN, E_BLINK, E_WIDE, E_FLAT, E_SMILE, E_CROSS };
-  f.eyes = face < sizeof(EYES) ? EYES[face] : (uint8_t)E_HAPPY;
+  f.eyes = stillEyes(face);
+  const float k = camK;                    // a still has its own camera
+  camK = 0;
   body(f, cx, floorY, 1000, 1000);
+  camK = k;
 }
 
 void place(int16_t x, int16_t y, int16_t w, int16_t h, float size, Backdrop bg) {
   sx = x; sy = y; sw = w; sh = h;
+  camOn = false; camK = 0;
   backdrop = bg;
   if (size != stageSize) { scale *= stageSize / size; stageSize = size; }
 }
@@ -953,6 +978,10 @@ void moveTo(int16_t x, int16_t y, int16_t w, int16_t h, float size, Backdrop bg)
   lift += (sy + sh - 8) - floorWas;
   if (lift < 0) { lift = 0; vLift = 0; }
   posX += centreWas - (sx + sw / 2.0f);
+}
+
+void camera(float yaw, float pitch, uint32_t now) {
+  camYaw = yaw; camPitch = pitch; camOn = true; camAt = now; camK = 0;
 }
 
 void hopTo(int16_t x, int16_t y, int16_t w, int16_t h, float size) {

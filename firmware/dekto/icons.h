@@ -21,7 +21,6 @@ void iconSettings(int16_t x, int16_t y, int16_t s);
 void iconWiFi(int16_t x, int16_t y, int16_t s);
 void iconWeather(int16_t x, int16_t y, int16_t s);
 void iconNews(int16_t x, int16_t y, int16_t s);
-void iconMoon(int16_t x, int16_t y, int16_t s);
 
 // The forecast conditions, on the same 32x32 grid as everything else so the
 // launcher tile and the 32 px strip along the bottom of the Weather app are

@@ -139,30 +139,36 @@ constexpr uint32_t HINT_MS = 2500;
 constexpr const char* SLEEP_HINT = "Hold to sleep";
 bool hintOn = false;
 uint32_t hintAt = 0;
-// Only the centre object moves. The clock is still between its short rings.
-uint16_t objectMinute = 0xFFFF;
-bool needsFrame(uint32_t elapsed, uint32_t previous) {
-  const App* app = kApps[sel];
-  if (app == &app_clock)
-    return elapsed % 4000 > 3300 || previous % 4000 > 3300 ||
-           Clock::minuteOfDay() != objectMinute;
-  if (app == &app_assistant) return elapsed >= 1200;
-  return app == &app_moon || app == &app_weather || app == &app_metronome;
-}
+int objectShown = 0;      // what the centre object last looked like (Desk::idleKey)
 
-void drawDesktop() {
+// The rows the objects stand in. All a scrolling frame draws.
+void drawObjects() {
   if (deskOffset == 0 && !moving(millis()) && Desk::animated) {
-    objectMinute = Clock::minuteOfDay();
     Desk::settle(sel);
     settled = true;
     settledAt = animAt = millis();
+    objectShown = Desk::idleKey(kApps[sel], 0);
   } else {
-    Desk::draw(sel, deskOffset);
+    Desk::drawBand(sel, deskOffset);
     settled = false;
   }
+}
+// The rows under them: the plate and the key tags, only when they change. The
+// tags' outlines, each label drawn 21 times over, were most of a scrolling
+// frame until 2026-12-23. Another app in the middle changes only the plate,
+// which with its shadow ends above PLATE_END, where the tags begin.
+constexpr int16_t PLATE_END = PLATE_Y + PLATE_H + 6;
+static_assert(PLATE_END <= KEYS_Y - 2, "the plate's shadow would cut the key tags");
+void drawPlate() {
+  Desk::under(PLATE_END);
+  drawName();
+}
+void drawLabels() {
+  Desk::under(SCREEN_H);
   drawName();
   ui::keyTags("Open", nullptr, hintOn ? SLEEP_HINT : nullptr, "Hold 1: Talk");
 }
+void drawDesktop() { drawObjects(); drawLabels(); }
 
 uint8_t pipKey() {
   if (!Net::radioUp()) return 0;
@@ -296,20 +302,21 @@ void tick(uint32_t now) {
       if (x > KEY_COL * 3) x = KEY_COL * 3;
       Desk::restore(x, KEYS_TOP - 4, SCREEN_W - x, SCREEN_H - KEYS_TOP + 4);
     } else {
-      drawDesktop();
+      drawLabels();
     }
   }
   if (!selecting) {
     int16_t next = offsetAt(now);
-    if (next != deskOffset) { deskOffset = next; drawDesktop(); }
-    else if (titleDirty) drawDesktop();                     // the plate changes width
-    else if (!settled && Desk::animated && deskOffset == 0 && !moving(now)) drawDesktop();   // bounce done
-    else if (settled && now - animAt >= ANIM_MS &&
-             needsFrame(now - settledAt, animAt - settledAt)) {
+    if (titleDirty) drawPlate();                            // another name on the plate
+    if (next != deskOffset || titleDirty) { deskOffset = next; drawObjects(); }
+    else if (!settled && Desk::animated && deskOffset == 0 && !moving(now)) drawObjects();   // bounce done
+    else if (settled && now - animAt >= ANIM_MS) {
       animAt = now;
-      if (kApps[sel] == &app_clock) objectMinute = Clock::minuteOfDay();
-      Desk::animate(sel, now - settledAt);
-      drawName();                       // the plate overlaps the animated column
+      const int k = Desk::idleKey(kApps[sel], now - settledAt);
+      if (k != objectShown) {
+        objectShown = k;
+        Desk::animate(sel, now - settledAt);
+      }
     }
     titleDirty = false;
   }

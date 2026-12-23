@@ -195,21 +195,24 @@ void paintWeight(float a, float r, bool shade = false) {
   }
 }
 
-// Opening (2026-12-23): the pendulum swings left, right and back to the
-// middle, and the face's parts slide in one after another, eased as a list's
+// Opening (2026-12-23): the pendulum swings right, left and back to
+// the middle, and the face's parts slide in one after another, eased as a list's
 // rows are (ui::cascade) but from outside the panel: the tempo and its "BPM"
 // from the left, the beats and the tempo's name from the right. The arc of
 // ticks is there from the first frame and never moves. A press or a turn
 // puts the face down; the pendulum carries on from where it is.
-constexpr uint32_t OPEN_MS = 1100;                      // the pendulum's
 constexpr uint32_t PART_GAP_MS = 35, PART_MS = 340;     // each part's start, and its time
+// The pendulum's: back through the middle as the last of the four parts
+// lands, then as long again for the left.
+constexpr uint32_t OPEN_MS = 2 * (3 * PART_GAP_MS + PART_MS);
 constexpr float    OPEN_SWING = SWING * .8f;
 
-// One whole swing, its time eased at both ends so it starts and stops gently.
+// One whole swing, the left a little smaller than the right as it dies away,
+// its time eased at both ends so it starts and stops gently.
 float openAngle(uint32_t ms) {
   if (ms >= OPEN_MS) return 0;
-  const float t = (float)ms / OPEN_MS;
-  return -OPEN_SWING * sinf(2 * 3.14159265f * t * t * (3 - 2 * t));
+  const float t = (float)ms / OPEN_MS, u = t * t * (3 - 2 * t);
+  return OPEN_SWING * (1.1f - .4f * u) * sinf(2 * 3.14159265f * u);
 }
 
 void paintParts(uint32_t ms) {

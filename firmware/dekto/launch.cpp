@@ -15,7 +15,6 @@ void open(uint8_t i, const char* city) {
   if (is("desktop"))         { OS::home(); return; }
   if (is("notes"))           { OS::open(&app_notes); return; }
   if (is("tetris"))          { OS::open(&app_tetris); return; }
-  if (is("the_moon"))        { OS::open(&app_moon); return; }
   if (is("clock"))           { clockShowPage(CLOCK_FACE); OS::open(&app_clock); return; }
   if (is("alarm"))           { clockShowPage(CLOCK_ALARM); OS::open(&app_clock); return; }
   if (is("stopwatch"))       { clockShowPage(CLOCK_WATCH); OS::open(&app_clock); return; }

@@ -22,8 +22,6 @@ contact the author through this repository.
 NOT COVERED BY THIS LICENSE
 
 Third-party components keep their own licenses:
-   - Lua 5.4 (src/lua in the firmware): MIT License, Copyright (C) 1994-2024
-     Lua.org, PUC-Rio. See the notice at the end of lua.h.
    - Allo font: SIL Open Font License 1.1, Copyright 2026 Josh Puckett and
      (c) 2016 The Inter Project Authors. See Allo-OFL.txt in the
      firmware's fonts/ folder.

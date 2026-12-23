@@ -17,7 +17,6 @@ inline constexpr Target TARGETS[] = {
   { "desktop",           "the desktop" },
   { "notes",             "Notes" },
   { "tetris",            "Tetris" },
-  { "the_moon",          "The Moon" },
   { "clock",             "Clock" },
   { "alarm",             "the alarm" },
   { "stopwatch",         "the stopwatch" },

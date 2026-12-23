@@ -6,7 +6,6 @@ const App* const kApps[] = {
   &app_assistant,
   &app_notes,       // beside the Assistant, which writes to it
   &app_tetris,
-  &app_moon,
   &app_clock,
   &app_metronome,
   &app_weather,

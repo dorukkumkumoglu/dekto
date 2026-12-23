@@ -59,6 +59,13 @@ void clearArea(int16_t x, int16_t y, int16_t w, int16_t h);
 // (the heading's rule, for one going up behind the bar). Null for none.
 void foreground(void (*fn)());
 
+// The launcher's camera for the stage it has just been moved to: turned by
+// `yaw` radians, its right side in view, and from a little above (`pitch`: how
+// much of a depth shows as height). The view eases over to it in a quarter of
+// a second, in the air, so it lands the way the launcher's icon of it stands.
+// place() puts its own camera back.
+void camera(float yaw, float pitch, uint32_t now);
+
 void jump(float pxPerSec);           // up, now, wherever it is
 
 // The exploded view, for About: every few seconds the case comes apart into
