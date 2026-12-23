@@ -53,9 +53,9 @@ Doruk Kumkumoğlu 2026
 | Mic Holder | PLA | x1 |
 | Battery Holder | PLA | x1 |
 | Keycap | PLA | x3 |
-| Switch Clip | PLA | x1 |
+| Switch Clip | PLA | x3 |
 | Scroll Wheel | PLA | x1 |
-| Scroll Wheel Pin | PLA | x3 |
+| Scroll Wheel Pin | PLA | x1 |
 | On Off Switch | PLA | x1 |
 | Logo | PLA | x1 |
 | Logo Inner | PLA | x1 |
