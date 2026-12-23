@@ -48,16 +48,16 @@ Doruk Kumkumoğlu 2026
 | Front Panel | PLA | x1 |
 | Back Panel | PLA | x1 |
 | Screen Frame | PLA | x1 |
-| Front Circle Detail | PLA | x1 |
-| Mic Cover | PLA | x1 |
-| Battery Divider | PLA | x1 |
-| Key | PLA | x3 |
-| Key Cable Clip | PLA | x1 |
+| Front Pill | PLA | x1 |
+| Mic Holder | PLA | x1 |
+| Battery Holder | PLA | x1 |
+| Keycap | PLA | x3 |
+| Switch Clip | PLA | x1 |
 | Scroll Wheel | PLA | x1 |
 | Scroll Wheel Pin | PLA | x3 |
-| On/Off Switch | PLA | x1 |
-| Logo 1 | PLA | x1 |
-| Logo 2 | PLA | x1 |
+| On Off Switch | PLA | x1 |
+| Logo | PLA | x1 |
+| Logo Inner | PLA | x1 |
 | Case | TPU | x1 |
 
 <br>
