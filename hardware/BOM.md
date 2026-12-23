@@ -47,6 +47,7 @@ Doruk Kumkumoğlu 2026
 |------|----------|-----|
 | Front Panel | PLA | x1 |
 | Back Panel | PLA | x1 |
+| Back Panel No Logo - optional, instead of Back Panel | PLA | x1 |
 | Screen Frame | PLA | x1 |
 | Front Pill | PLA | x1 |
 | Mic Holder | PLA | x1 |
